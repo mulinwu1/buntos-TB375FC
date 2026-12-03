@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 시험 커널 boot.img를 만든다. 장치 트리와 initramfs를 커널 안에 넣어, LK가 넘기는 트리를 쓰지 않는다
+# (kernel/tb375fc/test-kernel/README.md). 이 기기의 LK에는 fastboot boot가 없고 서명 없는 dtbo를 거부하며
+# 우리 트리로는 app_load_scp에서 멈추므로, _b에 순정 dtbo·vendor_boot를 두고 boot만 갈아 끼우는 길이다.
+#
+# 퓨즈 사본(lk-private.dtsi)은 기기마다 다르고 저장소에 넣지 않는다. 저장소 secret LK_PRIVATE_DTSI_B64에
+# base64로 넣어 두고 여기서 꺼낸다. 만드는 법: python gen_dts.py <기기의 /sys/firmware/fdt> <dts> <lk-private.dtsi>
+name: TB375FC test kernel boot
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - kernel/tb375fc/test-kernel/**
+      - .github/workflows/tb375fc-test-kernel.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test-kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 빌드 도구
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
+            lz4 device-tree-compiler libdw-dev libncurses-dev rsync libfdt-dev \
+            xz-utils zstd file python3 git curl ca-certificates busybox-static
+          if command -v gcc-14 >/dev/null; then echo "CC=gcc-14" >>"$GITHUB_ENV"; fi
+          command -v fdtget >/dev/null || { echo "fdtget이 없다(fdt-tools)" >&2; exit 1; }
+
+      - name: mkbootimg (AOSP 원본)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg /tmp/mkbootimg
+          printf '#!/bin/sh\nexec python3 /tmp/mkbootimg/mkbootimg.py "$@"\n' | sudo tee /usr/local/bin/mkbootimg >/dev/null
+          sudo chmod 0755 /usr/local/bin/mkbootimg
+
+      - name: 기기에서 만든 퓨즈 사본 넣기
+        env:
+          LK_PRIVATE_B64: ${{ secrets.LK_PRIVATE_DTSI_B64 }}
+        run: |
+          set -euo pipefail
+          [[ -n ${LK_PRIVATE_B64:-} ]] || { echo "secret LK_PRIVATE_DTSI_B64가 없다" >&2; exit 1; }
+          mkdir -p .handoff/tb375fc-test-kernel
+          printf '%s' "$LK_PRIVATE_B64" | base64 -d >.handoff/tb375fc-test-kernel/lk-private.dtsi
+          wc -c .handoff/tb375fc-test-kernel/lk-private.dtsi
+          head -c 60 .handoff/tb375fc-test-kernel/lk-private.dtsi; echo
+
+      - name: 커널과 initramfs
+        run: |
+          set -euo pipefail
+          kernel/tb375fc/build.sh all 2>&1 | tee /tmp/kernel.log
+          B=$HOME/buntos-build/tb375fc
+          bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules "$B/modules" --busybox /bin/busybox
+          ls -l "$B/images/initramfs.cpio.lz4"
+          df -h /
+
+      - name: 시험 커널 boot.img
+        run: |
+          set -euo pipefail
+          kernel/tb375fc/test-kernel/build-test.sh 2>&1 | tee /tmp/test.log
+          O=$GITHUB_WORKSPACE/.handoff/tb375fc-test-kernel/images
+          ls -l "$O"
+          sha256sum "$O/boot.img"
+          mkdir -p artifacts
+          cp "$O"/boot.img "$O"/test.dtb artifacts/ 2>/dev/null || cp "$O"/* artifacts/
+          ls -l artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tb375fc-test-kernel-boot
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 실패했으면 로그 마지막 부분 남기기
+        if: failure()
+        run: |
+          tail -n 60 /tmp/kernel.log || true
+          echo "--- test ---"
+          tail -n 60 /tmp/test.log || true
