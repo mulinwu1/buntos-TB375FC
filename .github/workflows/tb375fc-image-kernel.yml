@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 이미지용 커널 꾸러미(linux-image/linux-headers)를 만든다. boot 이미지와 mkosi 루트가 같은 꾸러미를 쓴다
+# (bringup-checklist 6.8.7, bsp/lenovo-tb375fc/mkosi.conf). 개발 커널(build.sh all)과 달리 Debian forky
+# 설정에 보드 조각을 얹으므로 출력이 크다(작업 트리 2.4GB, 출력 17GB 정점, DESIGN 4절).
+name: TB375FC image kernel debs
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - kernel/tb375fc/**
+      - .github/workflows/tb375fc-image-kernel.yml
+
+permissions:
+  contents: read
+
+jobs:
+  debs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: 러너 디스크 비우기
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}"
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: 빌드 도구 (커널 꾸러미용)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
+            lz4 device-tree-compiler libdw-dev libncurses-dev rsync sudo \
+            xz-utils zstd file python3 git curl ca-certificates \
+            dpkg-dev debhelper fakeroot zstd \
+            gcc-14-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+          echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+          if command -v aarch64-linux-gnu-gcc-14 >/dev/null; then
+            echo "CC=aarch64-linux-gnu-gcc-14" >> "$GITHUB_ENV"
+          fi
+          # bindeb-pkg는 dpkg가 아는 아키텍처로 꾸러미를 만든다
+          sudo dpkg --add-architecture arm64 || true
+
+      - name: 이미지용 커널 빌드
+        run: |
+          set -euo pipefail
+          kernel/tb375fc/build.sh image 2>&1 | tee /tmp/image.log
+          B=$HOME/buntos-build/tb375fc
+          ls -l "$B/deb" || true
+          df -h /
+
+      - name: 꾸러미 모으기
+        run: |
+          set -euo pipefail
+          B=$HOME/buntos-build/tb375fc
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          # -dbg는 1.64GiB라 넣지 않는다. 이미지에는 설치 커널과 모듈만 든다
+          for f in "$B"/deb/linux-image-*.deb "$B"/deb/linux-headers-*.deb; do
+            [[ -f $f ]] && cp "$f" "$GITHUB_WORKSPACE/artifacts/"
+          done
+          ls -l "$GITHUB_WORKSPACE/artifacts"
+          [[ -n $(ls -A "$GITHUB_WORKSPACE/artifacts") ]] || { echo "꾸러미가 없다" >&2; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tb375fc-image-kernel-debs
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 실패했으면 로그 마지막 부분 남기기
+        if: failure()
+        run: tail -n 120 /tmp/image.log || true
