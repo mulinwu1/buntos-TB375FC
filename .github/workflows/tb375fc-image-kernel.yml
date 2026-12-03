@@ -78,21 +78,25 @@ jobs:
           # 없어(404) libssl-dev:arm64를 직접 깔 수 없다. 크로스 빌드에서 쓰는 정식 수단인 equivs로
           # 이름·아키텍처만 맞는 빈 꾸러미를 만들어 검사를 통과시킨다(커널은 이미 amd64 헤더로 다 빌드됐고,
           # 꾸러미 만들기에는 이 헤더를 쓰지 않는다)
-          # equivs는 amd64에서 arm64 꾸러미를 못 만든다(dpkg-genbuildinfo가 빈 산출물을 거부).
-          # control만 손으로 쓰고 dpkg-deb로 묶으면 검사를 그대로 통과한다
+          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 우분투 소스에는 arm64 색인이
+          # 없어(404) 진짜 libssl-dev:arm64를 못 깐다. 대신 이름·아키텍처·판이 같은 빈 꾸러미를 Multi-Arch: same으로
+          # 만들어 나란히 설치한다(amd64 쪽 헤더를 지우지 않는다 — sign-file이 그것을 쓴다)
+          realver=$(dpkg-query -W -f='${Version}' libssl-dev)
           d="$RUNNER_TEMP/depshim"; rm -rf "$d"; mkdir -p "$d/pkg/DEBIAN"; cd "$d"
           printf '%s\n' \
             'Package: libssl-dev' \
-            'Version: 3.0.0' \
+            "Version: $realver" \
             'Architecture: arm64' \
+            'Multi-Arch: same' \
             'Maintainer: ci <ci@localhost>' \
             'Section: libdevel' \
             'Priority: optional' \
             'Description: arm64 build-dependency shim for the cross build' \
             > pkg/DEBIAN/control
-          dpkg-deb --build --root-owner-group pkg libssl-dev_3.0.0_arm64.deb >/dev/null
-          sudo dpkg -i --force-architecture ./libssl-dev_3.0.0_arm64.deb
-          dpkg-query -W -f='${Package} ${Architecture}\n' libssl-dev
+          dpkg-deb --build --root-owner-group pkg "libssl-dev_${realver}_arm64.deb" >/dev/null
+          sudo dpkg -i "./libssl-dev_${realver}_arm64.deb"
+          test -f /usr/include/openssl/opensslv.h || { echo "::error::amd64 libssl-dev 헤더가 사라졌다"; exit 1; }
+          dpkg-query -W -f='${Package} ${Architecture} ${Version}\n' libssl-dev
 
       - name: 캐시 복원 (ccache)
         id: ccache
