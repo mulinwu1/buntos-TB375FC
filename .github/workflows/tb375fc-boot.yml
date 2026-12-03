@@ -63,16 +63,27 @@ jobs:
           echo "가져올 꾸러미: $deb"
           curl -fsSL -o /tmp/busybox.deb "$pool/$deb"
           dpkg-deb -x /tmp/busybox.deb /tmp/bb
-          # 꾸러미 판에 따라 bin/busybox 이거나 usr/bin/busybox다(merged-usr). 찾아서 쓴다
-          bb=$(find /tmp/bb -name busybox -type f | head -n 1)
-          [[ -n $bb ]] || { echo "꾸러미 안에 busybox 실행 파일이 없다" >&2; find /tmp/bb -type f | sed -n '1,20p'; exit 1; }
+          # 꾸러미 판에 따라 bin/busybox 이거나 usr/bin/busybox다(merged-usr). 이름만으로 찾으면
+          # initramfs-tools의 같은 이름 설정 파일을 집으므로 ELF 매직을 본다
+          is_elf() { [ -f "$1" ] && [ "$(head -c 4 "$1" | od -An -c | tr -d ' \n')" = '177ELF' ]; }
+          bb=
+          for c in /tmp/bb/bin/busybox /tmp/bb/usr/bin/busybox /tmp/bb/sbin/busybox; do
+            is_elf "$c" && bb=$c && break
+          done
+          if [[ -z $bb ]]; then
+            bb=$(find /tmp/bb -type f -size +100k | while read -r f; do is_elf "$f" && { echo "$f"; break; }; done)
+          fi
+          [[ -n $bb ]] || { echo "꾸러미 안에 ELF busybox가 없다" >&2; find /tmp/bb -type f | sed -n '1,20p'; exit 1; }
           echo "busybox 경로: $bb"
           install -m 0755 "$bb" /tmp/busybox-arm64
           file /tmp/busybox-arm64
-          # binfmt이 걸렸는지 여기서 확인한다. 안 되면 뒤에서 조용히 이상해진다.
-          # head를 쓰면 SIGPIPE로 141이 나 pipefail에 걸리므로 sed로 끝까지 읽는다
-          /tmp/busybox-arm64 2>&1 | sed -n '1p' || true
-          /tmp/busybox-arm64 --list-full > /tmp/applets.list
+          # binfmt이 걸렸는지 여기서 확인한다. 안 되면 뒤에서 조용히 이상해진다
+          if ! /tmp/busybox-arm64 --list-full > /tmp/applets.list 2>/tmp/bb.err; then
+            echo "arm64 busybox를 실행하지 못했다. binfmt 상태:" >&2
+            ls /proc/sys/fs/binfmt_misc/ >&2 || true
+            sed -n '1,5p' /tmp/bb.err >&2
+            exit 1
+          fi
           echo "애플릿 $(wc -l < /tmp/applets.list)개"
           grep -qx 'sbin/init' /tmp/applets.list || { echo "init 애플릿이 없다" >&2; exit 1; }
           grep -qx 'bin/sh' /tmp/applets.list || { echo "sh 애플릿이 없다" >&2; exit 1; }
