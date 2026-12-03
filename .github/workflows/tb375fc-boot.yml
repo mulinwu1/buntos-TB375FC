@@ -100,7 +100,10 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg /tmp/mkbootimg
-          sudo install -m 0755 /tmp/mkbootimg/mkbootimg.py /usr/local/bin/mkbootimg
+          ls /tmp/mkbootimg | sed -n '1,20p'
+          # 이 파일은 gki 꾸러미를 같은 디렉터리에서 읽는다. 통째로 옮기면 import가 깨지므로 원래 자리에서 부른다
+          printf '#!/bin/sh\nexec python3 /tmp/mkbootimg/mkbootimg.py "$@"\n' | sudo tee /usr/local/bin/mkbootimg >/dev/null
+          sudo chmod 0755 /usr/local/bin/mkbootimg
           mkbootimg --help 2>&1 | sed -n '1,3p'
 
       - name: 커널 빌드 (arm64 교차)
