@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debootstrap btrfs-progs zstd e2fsprogs
+            debootstrap btrfs-progs e2fsprogs
 
       - name: debootstrap
         run: |
@@ -56,19 +56,21 @@ jobs:
       - name: 装进 btrfs 镜像
         run: |
           set -euo pipefail
-          # 16 GiB 稀疏镜像，够 minbase 用，后面可以在设备上 grow
-          truncate -s 16G /tmp/buntos-root.img
+          # cmdline 里是 rootflags=subvol=buntos-full，子卷名必须一致
+          # 8 GiB 够 minbase 用，设备上装完还能 grow
+          truncate -s 8G /tmp/buntos-root.img
           mkfs.btrfs -f -L buntos /tmp/buntos-root.img
           sudo mkdir -p /mnt/img
           sudo mount -o loop /tmp/buntos-root.img /mnt/img
-          sudo btrfs subvolume create /mnt/img/@
-          sudo cp -a /mnt/root/. /mnt/img/@/
+          sudo btrfs subvolume create /mnt/img/buntos-full
+          sudo cp -a /mnt/root/. /mnt/img/buntos-full/
           sudo umount /mnt/img
-          zstd -T0 -3 -f /tmp/buntos-root.img -o /tmp/buntos-root.img.zst
-          ls -lh /tmp/buntos-root.img /tmp/buntos-root.img.zst
+          # 设备上只有 busybox gunzip，所以用 gzip 而不是 zstd
+          gzip -1 -f /tmp/buntos-root.img
+          ls -lh /tmp/buntos-root.img.gz
 
       - uses: actions/upload-artifact@v4
         with:
           name: buntos-root
-          path: /tmp/buntos-root.img.zst
+          path: /tmp/buntos-root.img.gz
           compression-level: 0
