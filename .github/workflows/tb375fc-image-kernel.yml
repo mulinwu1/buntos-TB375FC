@@ -73,6 +73,10 @@ jobs:
           fi
           # bindeb-pkg는 dpkg가 아는 아키텍처로 꾸러미를 만든다
           sudo dpkg --add-architecture arm64 || true
+          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 크로스 빌드의 정석대로
+          # libssl-dev를 arm64로도 깐다(host 도구는 amd64 것을 그대로 쓴다. 둘은 서로를 덮지 않는다)
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libssl-dev:arm64
 
       - name: 이미지용 커널 빌드
         run: |
