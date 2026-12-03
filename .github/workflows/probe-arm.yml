@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# arm64 러너가 이 저장소에 붙는지 보는 임시 작업. 되면 부트 이미지와 이미지 빌드를 네이티브로 옮긴다
+name: probe arm64 runner
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/probe-arm.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: 무엇이 오는가
+        run: |
+          set -euo pipefail
+          uname -a
+          uname -m
+          nproc
+          free -h || true
+          df -h /
+          ls /dev/kvm 2>/dev/null || echo "/dev/kvm 없음"
+          docker version --format '{{.Server.Version}}' 2>/dev/null || echo "docker 없음"
