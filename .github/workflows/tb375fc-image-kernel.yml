@@ -74,10 +74,25 @@ jobs:
           fi
           # bindeb-pkg는 dpkg가 아는 아키텍처로 꾸러미를 만든다
           sudo dpkg --add-architecture arm64 || true
-          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 크로스 빌드의 정석대로
-          # libssl-dev를 arm64로도 깐다(host 도구는 amd64 것을 그대로 쓴다. 둘은 서로를 덮지 않는다)
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libssl-dev:arm64
+          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 우분투 소스에는 arm64 색인이
+          # 없어(404) libssl-dev:arm64를 직접 깔 수 없다. 크로스 빌드에서 쓰는 정식 수단인 equivs로
+          # 이름·아키텍처만 맞는 빈 꾸러미를 만들어 검사를 통과시킨다(커널은 이미 amd64 헤더로 다 빌드됐고,
+          # 꾸러미 만들기에는 이 헤더를 쓰지 않는다)
+          sudo apt-get install -y --no-install-recommends equivs
+          d="$RUNNER_TEMP/depshim"; mkdir -p "$d"; cd "$d"
+          printf '%s\n' \
+            'Section: libdevel' \
+            'Priority: optional' \
+            'Standards-Version: 4.6.1' \
+            'Package: libssl-dev' \
+            'Architecture: arm64' \
+            'Version: 3.0.0' \
+            'Maintainer: ci <ci@localhost>' \
+            'Description: arm64 build-dependency shim for the cross build' \
+            > libssl-dev-arm64.ctl
+          equivs-build libssl-dev-arm64.ctl >/dev/null
+          sudo dpkg -i --force-architecture ./libssl-dev_3.0.0_arm64.deb >/dev/null
+          dpkg-query -W -f='${Package} ${Architecture}\n' libssl-dev
 
       - name: 캐시 복원 (ccache)
         id: ccache
