@@ -1,0 +1,67 @@
+# 4 个板级 deb 的构建：mesa / upower / vaapi / libcamera。
+# 镜像的 mkosi.conf 要求这 4 个本地包（PackageDirectories），没有它们就出不了 buntos.root-arm64.raw。
+#
+# 全部在 arm64 runner 上原生编：产物是给平板的 arm64 库，容器里也是原生 arm64 Debian 快照。
+# 每个组件的 build.sh 自己拉 docker 快照镜像（debian:forky-20261027），第一次约 20 分钟。
+# mesa 最重（约 5 GB 工作区），所以单开一个 job 且先清盘。
+
+name: TB375FC component debs
+
+on:
+  workflow_dispatch:
+    inputs:
+      components:
+        description: 要编哪些组件（逗号分隔，留空=全部）
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  debs:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [mesa, upower, vaapi, libcamera]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - name: 清盘
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}" 2>/dev/null || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: 工具
+        run: |
+          set -euo pipefail
+          docker --version
+          # build.sh 里用到 sed/docker/tar/dpkg-deb，都是预装的；缺什么这里一次装齐
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends docker.io dpkg-dev fakeroot zstd || true
+
+      - name: 构建 ${{ matrix.component }}
+        env:
+          BUNTOS_BUILD_DIR: ${{ github.workspace }}/build
+        run: |
+          set -euo pipefail
+          bsp/lenovo-tb375fc/${{ matrix.component }}/build.sh 2>&1 | tee /tmp/${{ matrix.component }}.log
+          echo "--- 产物 ---"
+          ls -l build/tb375fc/${{ matrix.component }}-deb/
+
+      - name: 失败时留下日志尾部
+        if: failure()
+        run: tail -n 80 /tmp/${{ matrix.component }}.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: tb375fc-${{ matrix.component }}-deb
+          path: build/tb375fc/${{ matrix.component }}-deb/*.deb
+          if-no-files-found: error
+          retention-days: 30
