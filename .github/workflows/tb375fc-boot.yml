@@ -48,10 +48,18 @@ jobs:
             build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
             lz4 device-tree-compiler debhelper libdw-dev libncurses-dev rsync \
             xz-utils zstd file python3 git curl ca-certificates \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-14-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
             qemu-user-static binfmt-support
           sudo update-binfmts --enable qemu-aarch64 || true
-          aarch64-linux-gnu-gcc --version | head -1
+          # 빌드 VM은 trixie gcc-14다. 우분투의 gcc-aarch64-linux-gnu는 13이라 판을 맞춘다
+          if command -v aarch64-linux-gnu-gcc-14 >/dev/null; then
+            echo "CC=aarch64-linux-gnu-gcc-14" >> "$GITHUB_ENV"
+            echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+            aarch64-linux-gnu-gcc-14 --version | sed -n '1p'
+          else
+            echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+            aarch64-linux-gnu-gcc --version | sed -n '1p'
+          fi
 
       - name: arm64 정적 busybox 준비
         run: |
@@ -96,8 +104,6 @@ jobs:
           mkbootimg --help 2>&1 | sed -n '1,3p'
 
       - name: 커널 빌드 (arm64 교차)
-        env:
-          CROSS_COMPILE: aarch64-linux-gnu-
         run: |
           set -euo pipefail
           kernel/tb375fc/build.sh all 2>&1 | tee /tmp/kernel.log
