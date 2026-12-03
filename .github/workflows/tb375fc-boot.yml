@@ -63,18 +63,26 @@ jobs:
           echo "가져올 꾸러미: $deb"
           curl -fsSL -o /tmp/busybox.deb "$pool/$deb"
           dpkg-deb -x /tmp/busybox.deb /tmp/bb
-          install -m 0755 /tmp/bb/bin/busybox /tmp/busybox-arm64
+          # 꾸러미 판에 따라 bin/busybox 이거나 usr/bin/busybox다(merged-usr). 찾아서 쓴다
+          bb=$(find /tmp/bb -name busybox -type f | head -n 1)
+          [[ -n $bb ]] || { echo "꾸러미 안에 busybox 실행 파일이 없다" >&2; find /tmp/bb -type f | sed -n '1,20p'; exit 1; }
+          echo "busybox 경로: $bb"
+          install -m 0755 "$bb" /tmp/busybox-arm64
           file /tmp/busybox-arm64
-          # binfmt이 걸렸는지 여기서 확인한다. 안 되면 뒤에서 조용히 이상해진다
-          /tmp/busybox-arm64 | head -1
-          /tmp/busybox-arm64 --list-full | head -3
+          # binfmt이 걸렸는지 여기서 확인한다. 안 되면 뒤에서 조용히 이상해진다.
+          # head를 쓰면 SIGPIPE로 141이 나 pipefail에 걸리므로 sed로 끝까지 읽는다
+          /tmp/busybox-arm64 2>&1 | sed -n '1p' || true
+          /tmp/busybox-arm64 --list-full > /tmp/applets.list
+          echo "애플릿 $(wc -l < /tmp/applets.list)개"
+          grep -qx 'sbin/init' /tmp/applets.list || { echo "init 애플릿이 없다" >&2; exit 1; }
+          grep -qx 'bin/sh' /tmp/applets.list || { echo "sh 애플릿이 없다" >&2; exit 1; }
 
       - name: mkbootimg (AOSP 원본)
         run: |
           set -euo pipefail
           git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg /tmp/mkbootimg
           sudo install -m 0755 /tmp/mkbootimg/mkbootimg.py /usr/local/bin/mkbootimg
-          mkbootimg --help | head -3
+          mkbootimg --help 2>&1 | sed -n '1,3p'
 
       - name: 커널 빌드 (arm64 교차)
         env:
@@ -105,15 +113,16 @@ jobs:
                 --initramfs "$B/images/initramfs.cpio.lz4")
           [[ "${{ inputs.boot_ramdisk }}" == "true" ]] && args+=(--boot-ramdisk)
           bsp/lenovo-tb375fc/boot/mkimages.sh "${args[@]}"
-          ls -l "$B/images"
+          # upload-artifact는 ~를 펼치지 않는다. 작업 폴더로 옮겨 둔다
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$B"/images/*.img "$B"/images/images.txt "$GITHUB_WORKSPACE/artifacts/"
+          ls -l "$GITHUB_WORKSPACE/artifacts"
           cat "$B/images/images.txt"
 
       - uses: actions/upload-artifact@v4
         with:
           name: tb375fc-boot-images
-          path: |
-            ~/buntos-build/tb375fc/images/*.img
-            ~/buntos-build/tb375fc/images/images.txt
+          path: artifacts/
           if-no-files-found: error
           retention-days: 30
 
