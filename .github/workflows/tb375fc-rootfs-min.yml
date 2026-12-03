@@ -1,0 +1,74 @@
+name: tb375fc minimal rootfs
+
+# 先让双系统的 Linux 侧跑起来用的最小根文件系统。
+# 不是 buntOS 的正式镜像（那个用 tools/image/build.sh + mkosi，30GB），
+# 这里只要 Debian arm64 minbase + systemd + ssh，能启动、能登、能挂 btrfs。
+# 产物 buntos-root.img.zst 写到 buntos 分区（131 GiB）里，之后要换正式镜像直接覆盖。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rootfs:
+    # 原生 arm64，debootstrap 不用 qemu 用户态模拟
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+
+    steps:
+      - name: 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap btrfs-progs zstd e2fsprogs
+
+      - name: debootstrap
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/root
+          sudo debootstrap --arch=arm64 --variant=minbase \
+            --include=systemd,systemd-sysv,openssh-server,iproute2,iputils-ping,btrfs-progs,sudo,ca-certificates \
+            bookworm /mnt/root http://deb.debian.org/debian
+
+      - name: 配置
+        run: |
+          set -euo pipefail
+          R=/mnt/root
+          # 主机名与 fstab：buntos 分区挂到 /
+          echo tb375fc | sudo tee $R/etc/hostname >/dev/null
+          printf '127.0.0.1 localhost tb375fc\n' | sudo tee $R/etc/hosts >/dev/null
+          # root 密码 buntos，允许 root 用密码登录
+          echo 'root:buntos' | sudo chroot $R chpasswd
+          sudo sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' $R/etc/ssh/sshd_config
+          sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' $R/etc/ssh/sshd_config
+          # USB 网卡（NCM 出来的是 usb0）用 DHCP 拿 172.16.42.1 那一侧，静态也行
+          sudo mkdir -p $R/etc/systemd/network
+          printf '[Match]\nName=usb0 en*\n\n[Network]\nAddress=172.16.42.1/24\n' \
+            | sudo tee $R/etc/systemd/network/10-usb.network >/dev/null
+          sudo systemctl --root=$R enable systemd-networkd
+          sudo systemctl --root=$R enable ssh
+          # 给 fstab 抹掉 debootstrap 留下的占位
+          sudo rm -f $R/etc/fstab
+          printf 'PARTLABEL=buntos / btrfs defaults,subvol=@ 0 0\n' | sudo tee $R/etc/fstab >/dev/null
+
+      - name: 装进 btrfs 镜像
+        run: |
+          set -euo pipefail
+          # 16 GiB 稀疏镜像，够 minbase 用，后面可以在设备上 grow
+          truncate -s 16G /tmp/buntos-root.img
+          mkfs.btrfs -f -L buntos /tmp/buntos-root.img
+          sudo mkdir -p /mnt/img
+          sudo mount -o loop /tmp/buntos-root.img /mnt/img
+          sudo btrfs subvolume create /mnt/img/@
+          sudo cp -a /mnt/root/. /mnt/img/@/
+          sudo umount /mnt/img
+          zstd -T0 -3 -f /tmp/buntos-root.img -o /tmp/buntos-root.img.zst
+          ls -lh /tmp/buntos-root.img /tmp/buntos-root.img.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buntos-root
+          path: /tmp/buntos-root.img.zst
+          compression-level: 0
