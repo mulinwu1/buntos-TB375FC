@@ -1,0 +1,122 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# TB375FC(Lenovo Xiaoxin Pad Pro 12.7 2025, MT6897)의 부트 이미지를 x86_64 러너에서 교차 빌드한다.
+#
+# 저장소의 mkinitramfs.sh는 arm64 busybox를 "실행"해서 애플릿 목록을 읽으므로, qemu-user binfmt를
+# 걸고 arm64 정적 busybox를 Debian 꾸러미에서 꺼내 쓴다. 커널 자체는 CROSS_COMPILE로 교차 컴파일한다.
+# 산출물: boot.img, init_boot.img, vendor_boot.img, dtbo.img, images.txt
+name: TB375FC boot images
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_ramdisk:
+        description: initramfs를 boot.img에도 넣는다 (LK가 그 램디스크를 쓰는지 볼 때)
+        type: boolean
+        default: false
+  push:
+    paths:
+      - kernel/tb375fc/**
+      - bsp/lenovo-tb375fc/**
+      - .github/workflows/tb375fc-boot.yml
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: 러너 디스크 비우기
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}"
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: 빌드 도구 설치 (교차 컴파일러 포함)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
+            lz4 device-tree-compiler debhelper libdw-dev libncurses-dev rsync \
+            xz-utils zstd file python3 git curl ca-certificates \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64 || true
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: arm64 정적 busybox 준비
+        run: |
+          set -euo pipefail
+          pool=https://deb.debian.org/debian/pool/main/b/busybox
+          deb=$(curl -fsSL "$pool/" \
+            | grep -o 'busybox-static_[^"]*_arm64\.deb' | sort -u | tail -1)
+          [[ -n $deb ]] || { echo "busybox-static arm64 꾸러미를 못 찾았다" >&2; exit 1; }
+          echo "가져올 꾸러미: $deb"
+          curl -fsSL -o /tmp/busybox.deb "$pool/$deb"
+          dpkg-deb -x /tmp/busybox.deb /tmp/bb
+          install -m 0755 /tmp/bb/bin/busybox /tmp/busybox-arm64
+          file /tmp/busybox-arm64
+          # binfmt이 걸렸는지 여기서 확인한다. 안 되면 뒤에서 조용히 이상해진다
+          /tmp/busybox-arm64 | head -1
+          /tmp/busybox-arm64 --list-full | head -3
+
+      - name: mkbootimg (AOSP 원본)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg /tmp/mkbootimg
+          sudo install -m 0755 /tmp/mkbootimg/mkbootimg.py /usr/local/bin/mkbootimg
+          mkbootimg --help | head -3
+
+      - name: 커널 빌드 (arm64 교차)
+        env:
+          CROSS_COMPILE: aarch64-linux-gnu-
+        run: |
+          set -euo pipefail
+          kernel/tb375fc/build.sh all 2>&1 | tee /tmp/kernel.log
+          B=$HOME/buntos-build/tb375fc
+          ls -l "$B/out/arch/arm64/boot/Image"
+          ls -l "$B/out/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb"
+          df -h /
+
+      - name: initramfs 만들기
+        run: |
+          set -euo pipefail
+          B=$HOME/buntos-build/tb375fc
+          bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh \
+            --modules "$B/modules" --busybox /tmp/busybox-arm64
+          ls -l "$B/images/initramfs.cpio.lz4"
+
+      - name: 부트 이미지 넷 만들기
+        run: |
+          set -euo pipefail
+          B=$HOME/buntos-build/tb375fc
+          K=$B/out/arch/arm64/boot
+          args=(--kernel "$K/Image"
+                --dtb "$K/dts/mediatek/mt6897-lenovo-tb375fc.dtb"
+                --initramfs "$B/images/initramfs.cpio.lz4")
+          [[ "${{ inputs.boot_ramdisk }}" == "true" ]] && args+=(--boot-ramdisk)
+          bsp/lenovo-tb375fc/boot/mkimages.sh "${args[@]}"
+          ls -l "$B/images"
+          cat "$B/images/images.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tb375fc-boot-images
+          path: |
+            ~/buntos-build/tb375fc/images/*.img
+            ~/buntos-build/tb375fc/images/images.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 실패했으면 커널 로그 마지막 부분 남기기
+        if: failure()
+        run: tail -n 80 /tmp/kernel.log || true
