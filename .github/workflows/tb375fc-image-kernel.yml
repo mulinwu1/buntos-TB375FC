@@ -41,7 +41,13 @@ jobs:
             lz4 device-tree-compiler libdw-dev libncurses-dev rsync sudo \
             xz-utils zstd file python3 git curl ca-certificates \
             dpkg-dev debhelper fakeroot zstd \
-            gcc-14-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+            gcc-14-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
+            debian-archive-keyring
+          # debian-config.sh는 Release.gpg를 sqv로 확인한다. 꾸러미 이름이 판마다 달라 둘 다 시도한다
+          sudo apt-get install -y sqv || sudo apt-get install -y sequoia-sqv || true
+          command -v sqv >/dev/null || { echo "sqv가 없다. Release 서명을 확인할 수 없다" >&2; exit 1; }
+          test -f /usr/share/keyrings/debian-archive-keyring.pgp || {
+            echo "debian-archive-keyring.pgp가 없다" >&2; ls /usr/share/keyrings | sed -n '1,20p'; exit 1; }
           echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
           if command -v aarch64-linux-gnu-gcc-14 >/dev/null; then
             echo "CC=aarch64-linux-gnu-gcc-14" >> "$GITHUB_ENV"
