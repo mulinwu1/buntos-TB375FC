@@ -78,20 +78,20 @@ jobs:
           # 없어(404) libssl-dev:arm64를 직접 깔 수 없다. 크로스 빌드에서 쓰는 정식 수단인 equivs로
           # 이름·아키텍처만 맞는 빈 꾸러미를 만들어 검사를 통과시킨다(커널은 이미 amd64 헤더로 다 빌드됐고,
           # 꾸러미 만들기에는 이 헤더를 쓰지 않는다)
-          sudo apt-get install -y --no-install-recommends equivs
-          d="$RUNNER_TEMP/depshim"; mkdir -p "$d"; cd "$d"
+          # equivs는 amd64에서 arm64 꾸러미를 못 만든다(dpkg-genbuildinfo가 빈 산출물을 거부).
+          # control만 손으로 쓰고 dpkg-deb로 묶으면 검사를 그대로 통과한다
+          d="$RUNNER_TEMP/depshim"; rm -rf "$d"; mkdir -p "$d/pkg/DEBIAN"; cd "$d"
           printf '%s\n' \
+            'Package: libssl-dev' \
+            'Version: 3.0.0' \
+            'Architecture: arm64' \
+            'Maintainer: ci <ci@localhost>' \
             'Section: libdevel' \
             'Priority: optional' \
-            'Standards-Version: 4.6.1' \
-            'Package: libssl-dev' \
-            'Architecture: arm64' \
-            'Version: 3.0.0' \
-            'Maintainer: ci <ci@localhost>' \
             'Description: arm64 build-dependency shim for the cross build' \
-            > libssl-dev-arm64.ctl
-          equivs-build libssl-dev-arm64.ctl >/dev/null
-          sudo dpkg -i --force-architecture ./libssl-dev_3.0.0_arm64.deb >/dev/null
+            > pkg/DEBIAN/control
+          dpkg-deb --build --root-owner-group pkg libssl-dev_3.0.0_arm64.deb >/dev/null
+          sudo dpkg -i --force-architecture ./libssl-dev_3.0.0_arm64.deb
           dpkg-query -W -f='${Package} ${Architecture}\n' libssl-dev
 
       - name: 캐시 복원 (ccache)
