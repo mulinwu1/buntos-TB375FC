@@ -98,6 +98,23 @@ jobs:
           test -f /usr/include/openssl/opensslv.h || { echo "::error::amd64 libssl-dev 헤더가 사라졌다"; exit 1; }
           dpkg-query -W -f='${Package} ${Architecture} ${Version}\n' libssl-dev
 
+      - name: 작업 디렉터리
+        # 커널 트리와 산출물이 17GB까지 간다. 러너의 /는 14GB 남짓이라 /mnt가 더 넓으면 그쪽에 둔다
+        # (x86-64 워크플로와 같은 이유. 없으면 지난 실행처럼 러너가 디스크에서 죽는다)
+        run: |
+          free_gb() { df --output=avail -BG "$1" 2>/dev/null | tail -n 1 | tr -dc 0-9; }
+          work=$HOME/buntos
+          if [[ -d /mnt ]] && (($(free_gb /mnt) > $(free_gb /))); then
+            work=/mnt/buntos
+          fi
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$work"
+          {
+            echo "BUNTOS_BUILD_DIR=$work/build"
+            echo "CARGO_TARGET_DIR=$work/build/cargo-target"
+          } >>"$GITHUB_ENV"
+          echo "작업 디렉터리: $work (빈자리 $(free_gb "$work")GB)"
+          df -h "$work"
+
       - name: 캐시 복원 (ccache)
         id: ccache
         uses: actions/cache/restore@v4
