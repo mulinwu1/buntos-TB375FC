@@ -10,11 +10,8 @@
 name: TB375FC full boot
 
 on:
+  # 수동 실행만 한다. push로 자동 실행하면 test-kernel·boot·image-kernel과 겹쳐 CI가 낭비된다
   workflow_dispatch:
-  push:
-    paths:
-      - kernel/tb375fc/test-kernel/**
-      - .github/workflows/tb375fc-test-kernel.yml
 
 permissions:
   contents: read
@@ -71,7 +68,7 @@ jobs:
       - name: 본 커널 boot.img
         run: |
           set -euo pipefail
-          kernel/tb375fc/test-kernel/build-full.sh 2>&1 | tee /tmp/test.log
+          bash kernel/tb375fc/test-kernel/build-full.sh 2>&1 | tee /tmp/test.log
           O=$GITHUB_WORKSPACE/.handoff/tb375fc-test-kernel/images-full
           ls -l "$O"
           sha256sum "$O/boot.img"
