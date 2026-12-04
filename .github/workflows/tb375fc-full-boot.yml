@@ -34,7 +34,30 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
             lz4 device-tree-compiler libdw-dev libncurses-dev rsync libfdt-dev \
-            xz-utils zstd file python3 git curl ca-certificates busybox-static ccache
+            xz-utils zstd file python3 git curl ca-certificates busybox-static ccache \
+            dpkg-dev debhelper fakeroot debian-archive-keyring
+          # image-config는 debian-config.sh가 Release.gpg를 sqv로 확인한다. 커널 deb 워크플로와 같은 준비
+          sudo apt-get install -y sqv || sudo apt-get install -y sequoia-sqv || true
+          command -v /usr/bin/sqv >/dev/null || { echo "sqv가 없다. Release 서명을 확인할 수 없다" >&2; exit 1; }
+          sudo printf '%s\n' \
+            '#!/bin/sh' \
+            '# 새 sqv(--keyring K --signature-file S FILE)를 우분투 옛 sqv(SIG FILE --keyring K)로 옮긴다' \
+            'sig=; file=; kr=; n=1' \
+            'while [ $# -gt 0 ]; do' \
+            '  case "$1" in' \
+            '    --keyring) kr=$2; shift 2 ;;' \
+            '    --signature-file) sig=$2; shift 2 ;;' \
+            '    --signatures) n=$2; shift 2 ;;' \
+            '    --*) shift ;;' \
+            '    *) if [ -z "$sig" ]; then sig=$1; elif [ -z "$file" ]; then file=$1; fi; shift ;;' \
+            '  esac' \
+            'done' \
+            'if [ -z "$file" ] || [ -z "$sig" ]; then echo "sqv shim: sig=$sig file=$file keyring=$kr" >&2; exit 2; fi' \
+            'exec /usr/bin/sqv "$sig" "$file" --keyring "$kr" --signatures "$n"' \
+            > /usr/local/bin/sqv
+          sudo chmod 0755 /usr/local/bin/sqv
+          sudo ln -sf /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/debian-archive-keyring.pgp
+          test -s /usr/share/keyrings/debian-archive-keyring.pgp || { echo "keyring이 없다" >&2; exit 1; }
           # ccache를 앞에 둔다. 같은 소스·같은 설정이면 두 번째부터 커널 빌드가 크게 줄어든다
           if command -v gcc-14 >/dev/null; then
             echo "CC=ccache gcc-14" >>"$GITHUB_ENV"
@@ -75,8 +98,13 @@ jobs:
         id: kbuild
         run: |
           set -euo pipefail
-          kernel/tb375fc/build.sh all 2>&1 | tee /tmp/kernel.log
-          B=$HOME/buntos-build/tb375fc
+          # rootfs의 모듈은 이미지 커널(build.sh image)에서 나왔다. 부트 커널도 같은 설정이어야
+          # struct module 크기가 맞아 모듈이 올라간다. 그래서 all이 아니라 image-config로 간다
+          kernel/tb375fc/build.sh image-config 2>&1 | tee /tmp/kernel.log
+          B=$HOME/buntos-build/tb375fc; T=$B/linux-7.2.12-tb375fc; O=$B/out
+          make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules 2>&1 | tail -n 3
+          make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= modules_install INSTALL_MOD_PATH="$B/modules" 2>&1 | tail -n 2
+          ls "$B/modules/lib/modules/"
           bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules "$B/modules" --busybox /bin/busybox
           ls -l "$B/images/initramfs.cpio.lz4"
           df -h /
