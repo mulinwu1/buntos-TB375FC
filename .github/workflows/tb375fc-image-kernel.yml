@@ -107,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           kernel/tb375fc/build.sh image 2>&1 | tee /tmp/image.log
-          B=$HOME/buntos-build/tb375fc
+          B="${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc"
           ls -l "$B/deb" || true
           df -h /
 
@@ -121,7 +121,7 @@ jobs:
       - name: 꾸러미 모으기
         run: |
           set -euo pipefail
-          B=$HOME/buntos-build/tb375fc
+          B="${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc"
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
           # -dbg는 1.64GiB라 넣지 않는다. 이미지에는 설치 커널과 모듈만 든다
           for f in "$B"/deb/linux-image-*.deb "$B"/deb/linux-headers-*.deb; do
