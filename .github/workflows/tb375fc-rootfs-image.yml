@@ -47,6 +47,23 @@ jobs:
           echo "$bin" >>"$GITHUB_PATH"
           "$bin/mkosi" --version
 
+      - name: 작업 디렉터리
+        # mkosi는 최대 약 14GB를 쓴다. /mnt가 더 넓으면 ~/buntos-build를 그쪽으로 링크해
+        # mkosi.conf의 고정 경로와 디스크 여유를 동시에 만족시킨다
+        run: |
+          set -euo pipefail
+          free_gb() { df --output=avail -BG "$1" 2>/dev/null | tail -n 1 | tr -dc 0-9; }
+          target=$HOME/buntos-build
+          if [[ -d /mnt ]] && (($(free_gb /mnt) > $(free_gb /))); then
+            target=/mnt/buntos-build
+          fi
+          mkdir -p "$target"
+          rm -rf "$HOME/buntos-build"
+          ln -sfn "$target" "$HOME/buntos-build"
+          echo "BUNTOS_BUILD_ROOT=$target" >>"$GITHUB_ENV"
+          echo "~/buntos-build -> $target (빈자리 $(free_gb "$target")GB)"
+          df -h "$target"
+
       - name: 取 5 个本地 deb
         run: |
           set -euo pipefail
@@ -61,8 +78,9 @@ jobs:
           gh run download "$comp_run" --repo "${{ github.repository }}" -D "$WORK/debs/components"
           find "$WORK/debs" -name '*.deb' -printf '%p %s\n'
 
-          # mkosi.conf의 PackageDirectories 자리로 옮긴다
-          b="$WORK/tb375fc"
+          # bsp의 mkosi.conf는 PackageDirectories를 ~/buntos-build/tb375fc/... 로 고정한다
+          # (build.sh가 BUNTOS_BUILD_DIR을 내보내지 않아 그 값을 못 따른다). 그래서 여기 맞춰 둔다
+          b="$HOME/buntos-build/tb375fc"
           mkdir -p "$b"/{deb,mesa-deb,upower-deb,vaapi-deb,libcamera-deb}
           cp "$WORK"/debs/kernel/tb375fc-image-kernel-debs/*.deb "$b/deb/"
           cp "$WORK"/debs/components/tb375fc-mesa-deb/*.deb "$b/mesa-deb/"
@@ -79,9 +97,10 @@ jobs:
 
       - name: 镜像构建
         env:
-          BUNTOS_BUILD_DIR: ${{ env.WORK }}
+          # BUNTOS_BUILD_DIR은 주지 않는다: 기본값 ~/buntos-build가 mkosi.conf의 고정 경로와 같고
+          # 위에서 큰 볼륨으로 링크해 뒀다. cargo 산출물도 같은 볼륨에 둔다
           BUNTOS_CARGO: ${{ github.workspace }}/tools/image/cargo-debian.sh
-          CARGO_TARGET_DIR: ${{ env.WORK }}/cargo-target
+          CARGO_TARGET_DIR: $HOME/buntos-build/cargo-target
         run: |
           set -euo pipefail
           (while sleep 20; do df --output=avail -BM / | tail -n 1; done > /tmp/free.log) &
@@ -94,7 +113,7 @@ jobs:
       - name: 压缩产物
         run: |
           set -euo pipefail
-          raw=$(ls "$WORK"/tb375fc/*.raw | head -1)
+          raw=$(ls "$HOME/buntos-build/tb375fc"/*.raw | head -1)
           zstd -T0 -3 -f "$raw" -o /tmp/buntos-root.raw.zst
           ls -lh /tmp/buntos-root.raw.zst
 
