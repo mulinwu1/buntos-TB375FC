@@ -111,7 +111,18 @@ if [[ -n $boot_ramdisk ]]; then
 	boot_args+=(--ramdisk "$work/initramfs.cpio.lz4")
 fi
 mkbootimg "${boot_args[@]}" -o "$work/images/boot.img"
-mkbootimg --header_version 4 --ramdisk "$work/initramfs.cpio.lz4" -o "$work/images/init_boot.img"
+# init_boot.img는 램디스크만 담는데 파티션이 8MB다. 이미지 커널처럼 램디스크가 그보다 크면 만들지 않는다
+# (이 기기는 boot.img 커널에 넣은 initramfs로 부팅하므로 init_boot이 없어도 된다)
+rd_size=$(stat -c %s "$work/initramfs.cpio.lz4" 2>/dev/null || echo 0)
+skip_initboot=${MKIMAGES_SKIP_INITBOOT:-auto}
+if [[ $skip_initboot == auto ]]; then
+	if ((rd_size > part_size[init_boot])); then skip_initboot=1; else skip_initboot=0; fi
+fi
+if [[ $skip_initboot == 1 ]]; then
+	echo "mkimages: initramfs ${rd_size}바이트가 init_boot 파티션(${part_size[init_boot]}바이트)보다 커서 init_boot.img를 만들지 않는다" >&2
+else
+	mkbootimg --header_version 4 --ramdisk "$work/initramfs.cpio.lz4" -o "$work/images/init_boot.img"
+fi
 mkbootimg --header_version 4 --pagesize "$pagesize" --base 0 \
 	--kernel_offset "$kernel_addr" --ramdisk_offset "$ramdisk_addr" \
 	--tags_offset "$tags_addr" --dtb_offset "$dtb_addr" \
@@ -121,6 +132,7 @@ mkbootimg --header_version 4 --pagesize "$pagesize" --base 0 \
 	--vendor_boot "$work/images/vendor_boot.img"
 
 for name in boot init_boot vendor_boot dtbo; do
+	[[ -f "$work/images/$name.img" ]] || continue
 	size=$(stat -c %s "$work/images/$name.img")
 	((size <= part_size[$name])) || die "$name.img($size바이트)가 파티션(${part_size[$name]}바이트)보다 크다"
 done
@@ -139,7 +151,7 @@ info=$(lz4 -dc "$work/initramfs.cpio.lz4" | cpio -i --quiet --to-stdout etc/bunt
 	echo "initramfs: $(basename "$initramfs") (${info:-정보 없음})${boot_ramdisk:+, boot.img에도 넣음}"
 	echo "cmdline: $cmdline"
 	echo "vendor cmdline: $vendor_cmdline"
-	(cd "$work/images" && sha256sum boot.img init_boot.img vendor_boot.img dtbo.img)
+	(cd "$work/images" && sha256sum *.img)
 } >"$work/images/images.txt"
 mkdir -p "$out"
 mv -f "$work/images"/* "$out/"
