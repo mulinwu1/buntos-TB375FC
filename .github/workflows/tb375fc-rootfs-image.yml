@@ -55,14 +55,18 @@ jobs:
           free_gb() { df --output=avail -BG "$1" 2>/dev/null | tail -n 1 | tr -dc 0-9; }
           target=$HOME/buntos-build
           if [[ -d /mnt ]] && (($(free_gb /mnt) > $(free_gb /))); then
+            # /mnt가 더 넓을 때만 링크한다. 아니면 자기 자신을 가리키는 링크가 된다
             target=/mnt/buntos-build
+            mkdir -p "$target"
+            rm -rf "$HOME/buntos-build"
+            ln -sfn "$target" "$HOME/buntos-build"
+            echo "~/buntos-build -> $target"
+          else
+            mkdir -p "$HOME/buntos-build"
+            echo "~/buntos-build: /mnt가 없어 \$HOME에 둔다"
           fi
-          mkdir -p "$target"
-          rm -rf "$HOME/buntos-build"
-          ln -sfn "$target" "$HOME/buntos-build"
-          echo "BUNTOS_BUILD_ROOT=$target" >>"$GITHUB_ENV"
-          echo "~/buntos-build -> $target (빈자리 $(free_gb "$target")GB)"
-          df -h "$target"
+          echo "빈자리: $(free_gb "$HOME/buntos-build")GB"
+          df -h "$HOME/buntos-build"
 
       - name: 取 5 个本地 deb
         run: |
