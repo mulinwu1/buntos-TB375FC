@@ -50,7 +50,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           # 러너에는 Docker가 이미 있다. docker.io를 깔면 containerd.io와 충돌한다
-          sudo apt-get install -y --no-install-recommends pipx zstd rsync dpkg-dev
+          # apt-ftparchive는 로컬 꾸러미 저장소를 만들 때 필요하다(apt-utils). x86-64 러너에는 들어 있지만
+          # arm64 러너에는 없어 mkosi가 여기서 멈췄다
+          sudo apt-get install -y --no-install-recommends pipx zstd rsync dpkg-dev apt-utils
+          command -v apt-ftparchive || { echo "::error::apt-ftparchive가 없다"; exit 1; }
           docker --version || { echo "::error::docker가 없다"; exit 1; }
           mkosi_version=$(sed -n 's/^MKOSI_VERSION=//p' tools/devvm/setup.sh)
           pipx install "git+https://github.com/systemd/mkosi.git@$mkosi_version"
