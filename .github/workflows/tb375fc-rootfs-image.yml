@@ -38,7 +38,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends docker.io pipx zstd rsync dpkg-dev
+          # 러너에는 Docker가 이미 있다. docker.io를 깔면 containerd.io와 충돌한다
+          sudo apt-get install -y --no-install-recommends pipx zstd rsync dpkg-dev
+          docker --version || { echo "::error::docker가 없다"; exit 1; }
           mkosi_version=$(sed -n 's/^MKOSI_VERSION=//p' tools/devvm/setup.sh)
           pipx install "git+https://github.com/systemd/mkosi.git@$mkosi_version"
           bin=$(pipx environment --value PIPX_BIN_DIR)
