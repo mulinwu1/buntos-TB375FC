@@ -101,7 +101,14 @@ jobs:
           # rootfs의 모듈은 이미지 커널(build.sh image)에서 나왔다. 부트 커널도 같은 설정이어야
           # struct module 크기가 맞아 모듈이 올라간다. 그래서 all이 아니라 image-config로 간다
           kernel/tb375fc/build.sh image-config 2>&1 | tee /tmp/kernel.log
-          B=$HOME/buntos-build/tb375fc; T=$B/linux-7.2.12-tb375fc; O=$B/out
+          B=$HOME/buntos-build/tb375fc
+          # image-config는 linux-7.2.12-image / out-image을 쓴다. build-full.sh는 tb375fc / out 이름을
+          # 쓰므로 같은 나무를 가리키도록 이어 준다
+          rm -rf "$B/linux-7.2.12-tb375fc" "$B/out"
+          ln -sfn "$B/linux-7.2.12-image" "$B/linux-7.2.12-tb375fc"
+          ln -sfn "$B/out-image" "$B/out"
+          T=$B/linux-7.2.12-tb375fc; O=$B/out
+          ls -d "$T" "$O" "$O/.config"
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules 2>&1 | tail -n 3
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= modules_install INSTALL_MOD_PATH="$B/modules" 2>&1 | tail -n 2
           ls "$B/modules/lib/modules/"
