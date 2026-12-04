@@ -34,8 +34,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
             lz4 device-tree-compiler libdw-dev libncurses-dev rsync libfdt-dev \
-            xz-utils zstd file python3 git curl ca-certificates busybox-static
-          if command -v gcc-14 >/dev/null; then echo "CC=gcc-14" >>"$GITHUB_ENV"; fi
+            xz-utils zstd file python3 git curl ca-certificates busybox-static ccache
+          # ccache를 앞에 둔다. 같은 소스·같은 설정이면 두 번째부터 커널 빌드가 크게 줄어든다
+          if command -v gcc-14 >/dev/null; then
+            echo "CC=ccache gcc-14" >>"$GITHUB_ENV"
+          else
+            echo "CC=ccache gcc" >>"$GITHUB_ENV"
+          fi
           command -v fdtget >/dev/null || { echo "fdtget이 없다(fdt-tools)" >&2; exit 1; }
 
       - name: mkbootimg (AOSP 원본)
@@ -56,7 +61,18 @@ jobs:
           wc -c .handoff/tb375fc-test-kernel/lk-private.dtsi
           head -c 60 .handoff/tb375fc-test-kernel/lk-private.dtsi; echo
 
+      - name: 캐시 복원 (ccache)
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-tb375fc-fullboot-${{ hashFiles('kernel/tb375fc/**') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-tb375fc-fullboot-${{ hashFiles('kernel/tb375fc/**') }}-
+            ccache-tb375fc-fullboot-
+
       - name: 커널과 initramfs
+        id: kbuild
         run: |
           set -euo pipefail
           kernel/tb375fc/build.sh all 2>&1 | tee /tmp/kernel.log
@@ -64,6 +80,13 @@ jobs:
           bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules "$B/modules" --busybox /bin/busybox
           ls -l "$B/images/initramfs.cpio.lz4"
           df -h /
+
+      - name: 캐시 저장 (ccache)
+        if: ${{ !cancelled() && steps.kbuild.outcome != 'skipped' && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: 본 커널 boot.img
         run: |
