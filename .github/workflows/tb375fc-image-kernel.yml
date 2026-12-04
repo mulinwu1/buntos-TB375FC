@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   debs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
     steps:
       - name: 러너 디스크 비우기
@@ -40,9 +40,8 @@ jobs:
             build-essential flex bison bc libssl-dev libelf-dev dwarves cpio kmod \
             lz4 device-tree-compiler libdw-dev libncurses-dev rsync sudo \
             xz-utils zstd file python3 git curl ca-certificates \
-            dpkg-dev debhelper fakeroot zstd \
-            gcc-14-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
-            debian-archive-keyring ccache
+            dpkg-dev debhelper fakeroot ccache \
+            debian-archive-keyring
           # debian-config.sh는 Release.gpg를 sqv로 확인한다. 꾸러미 이름이 판마다 달라 둘 다 시도한다
           sudo apt-get install -y sqv || sudo apt-get install -y sequoia-sqv || true
           command -v /usr/bin/sqv >/dev/null || { echo "sqv가 없다. Release 서명을 확인할 수 없다" >&2; exit 1; }
@@ -55,48 +54,17 @@ jobs:
               --keyring) kr=$2; shift 2 ;;
               --signature-file) sig=$2; shift 2 ;;
               --signatures) n=$2; shift 2 ;;
-              *) if [ -z "$sig" ]; then sig=$1; elif [ -z "$file" ]; then file=$1; fi; shift ;;
+              *) if [ -z "$sig" ]; then sig=$1; elif [ -z "$file" ]; then file=$2; fi; shift ;;
             esac
           done
           exec /usr/bin/sqv "$sig" "$file" --keyring "$kr" --signatures "$n"
           SH
           sudo chmod 0755 /usr/local/bin/sqv
-          echo "--- 서명 확인 시험 ---"
-          sqv --keyring /usr/share/keyrings/debian-archive-keyring.pgp \
-               --signature-file "$RUNNER_TEMP/none.gpg" "$RUNNER_TEMP/none" 2>&1 | sed -n '1,3p' || true
           # 우분투의 꾸러미는 .gpg로 넣는데 debian-config.sh는 .pgp를 본다. 같은 꼴이라 이름만 잇는다
           sudo ln -sf /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/debian-archive-keyring.pgp
           test -s /usr/share/keyrings/debian-archive-keyring.pgp || { echo "keyring이 없다" >&2; exit 1; }
-          echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
-          if command -v aarch64-linux-gnu-gcc-14 >/dev/null; then
-            # ccache를 앞에 둔다. 같은 소스·같은 설정이면 두 번째부터 대부분 맞아 70분이 10분대로 줄어든다
-            echo "CC=ccache aarch64-linux-gnu-gcc-14" >> "$GITHUB_ENV"
-          fi
-          # bindeb-pkg는 dpkg가 아는 아키텍처로 꾸러미를 만든다
-          sudo dpkg --add-architecture arm64 || true
-          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 우분투 소스에는 arm64 색인이
-          # 없어(404) libssl-dev:arm64를 직접 깔 수 없다. 크로스 빌드에서 쓰는 정식 수단인 equivs로
-          # 이름·아키텍처만 맞는 빈 꾸러미를 만들어 검사를 통과시킨다(커널은 이미 amd64 헤더로 다 빌드됐고,
-          # 꾸러미 만들기에는 이 헤더를 쓰지 않는다)
-          # dpkg-checkbuilddeps는 대상 아키텍처(arm64)의 Build-Depends를 본다. 우분투 소스에는 arm64 색인이
-          # 없어(404) 진짜 libssl-dev:arm64를 못 깐다. 대신 이름·아키텍처·판이 같은 빈 꾸러미를 Multi-Arch: same으로
-          # 만들어 나란히 설치한다(amd64 쪽 헤더를 지우지 않는다 — sign-file이 그것을 쓴다)
-          realver=$(dpkg-query -W -f='${Version}' libssl-dev)
-          d="$RUNNER_TEMP/depshim"; rm -rf "$d"; mkdir -p "$d/pkg/DEBIAN"; cd "$d"
-          printf '%s\n' \
-            'Package: libssl-dev' \
-            "Version: $realver" \
-            'Architecture: arm64' \
-            'Multi-Arch: same' \
-            'Maintainer: ci <ci@localhost>' \
-            'Section: libdevel' \
-            'Priority: optional' \
-            'Description: arm64 build-dependency shim for the cross build' \
-            > pkg/DEBIAN/control
-          dpkg-deb --build --root-owner-group pkg "libssl-dev_${realver}_arm64.deb" >/dev/null
-          sudo dpkg -i "./libssl-dev_${realver}_arm64.deb"
-          test -f /usr/include/openssl/opensslv.h || { echo "::error::amd64 libssl-dev 헤더가 사라졌다"; exit 1; }
-          dpkg-query -W -f='${Package} ${Architecture} ${Version}\n' libssl-dev
+          # 원래 아키텍처 그대로 빌드한다. 크로스가 아니므로 CROSS_COMPILE도, 아키텍처 추가도 필요 없다
+          echo "CC=ccache gcc" >> "$GITHUB_ENV"
 
       - name: 작업 디렉터리
         # 커널 트리와 산출물이 17GB까지 간다. 러너의 /는 14GB 남짓이라 /mnt가 더 넓으면 그쪽에 둔다
