@@ -110,6 +110,12 @@ jobs:
 
       - name: 이미지용 커널 빌드
         id: build
+        env:
+          # CROSS_COMPILE은 전역으로 내보내지므로, debian/rules가 헤더 꾸러미를 만들 때 host 도구
+          # (scripts/basic/fixdep 같은 것)까지 aarch64 컴파일러로 빌드해 버린다. 그러면 aarch64
+          # 컴파일러가 x86의 /usr/include를 읽어 sys/types.h에서 멈춘다. host 도구는 host 컴파일러로
+          HOSTCC: gcc
+          HOSTCXX: g++
         run: |
           set -euo pipefail
           kernel/tb375fc/build.sh image 2>&1 | tee /tmp/image.log
