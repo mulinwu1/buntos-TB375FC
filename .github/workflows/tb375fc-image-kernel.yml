@@ -47,18 +47,24 @@ jobs:
           command -v /usr/bin/sqv >/dev/null || { echo "sqv가 없다. Release 서명을 확인할 수 없다" >&2; exit 1; }
           # 우분투의 sqv는 옛 인터페이스(sqv <sig> <file> --keyring K)만 받는다. 스크립트는 새 것을 준다
           sudo tee /usr/local/bin/sqv >/dev/null <<'SH'
-          #!/bin/sh
-          sig=; file=; kr=; n=1
-          while [ $# -gt 0 ]; do
-            case $1 in
-              --keyring) kr=$2; shift 2 ;;
-              --signature-file) sig=$2; shift 2 ;;
-              --signatures) n=$2; shift 2 ;;
-              *) if [ -z "$sig" ]; then sig=$1; elif [ -z "$file" ]; then file=$2; fi; shift ;;
-            esac
-          done
-          exec /usr/bin/sqv "$sig" "$file" --keyring "$kr" --signatures "$n"
-          SH
+#!/bin/sh
+# 새 sqv( --keyring K --signature-file S FILE )를 우분투의 옛 sqv( sqv SIG FILE --keyring K )로 옮긴다
+sig=''; file=''; kr=''; n=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --keyring)         kr=$2; shift 2 ;;
+    --signature-file)  sig=$2; shift 2 ;;
+    --signatures)      n=$2; shift 2 ;;
+    --*)               shift ;;
+    *) if [ -z "$sig" ]; then sig=$1; elif [ -z "$file" ]; then file=$1; fi; shift ;;
+  esac
+done
+if [ -z "$file" ] || [ -z "$sig" ]; then
+  echo "sqv shim: 서명=$sig 파일=$file 키링=$kr (인자 부족)" >&2
+  exit 2
+fi
+exec /usr/bin/sqv "$sig" "$file" --keyring "$kr" --signatures "$n"
+SH
           sudo chmod 0755 /usr/local/bin/sqv
           # 우분투의 꾸러미는 .gpg로 넣는데 debian-config.sh는 .pgp를 본다. 같은 꼴이라 이름만 잇는다
           sudo ln -sf /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/debian-archive-keyring.pgp
