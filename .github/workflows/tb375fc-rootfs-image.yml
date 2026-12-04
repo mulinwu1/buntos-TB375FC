@@ -125,13 +125,19 @@ jobs:
           sampler=$!
           tools/image/build.sh lenovo-tb375fc 2>&1 | tee /tmp/image.log
           kill "$sampler" || true
-          ls -lh "$BUNTOS_BUILD_DIR/tb375fc"/*.raw
+          # build.sh의 출력은 $BUNTOS_BUILD_DIR/<보드> 이다 (기본 ~/buntos-build/lenovo-tb375fc)
+          out="$HOME/buntos-build/lenovo-tb375fc"
+          ls -lh "$out"
           echo "构建中最少空闲: $(tr -dc '0-9\n' </tmp/free.log | sort -n | head -1)MB"
 
       - name: 压缩产物
         run: |
           set -euo pipefail
-          raw=$(ls "$HOME/buntos-build/tb375fc"/*.raw | head -1)
+          out="$HOME/buntos-build/lenovo-tb375fc"
+          # 기기에 굽는 것은 루트 파티션 파일이다 (SplitArtifacts=partitions)
+          raw="$out/buntos.root-arm64.raw"
+          [[ -f $raw ]] || raw=$(ls -S "$out"/*.raw | head -1)
+          ls -lh "$raw"
           zstd -T0 -3 -f "$raw" -o /tmp/buntos-root.raw.zst
           ls -lh /tmp/buntos-root.raw.zst
 
