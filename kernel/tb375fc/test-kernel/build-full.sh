@@ -32,6 +32,10 @@ cpp -nostdinc -I "$private" -I "$T/arch/arm64/boot/dts/mediatek" -I "$T/arch/arm
 [ -z "${TEST_ROOTFLAGS:-}" ] || sed -i "s/root=PARTLABEL=buntos /root=PARTLABEL=buntos rootflags=$TEST_ROOTFLAGS /" "$W/test.pre.dts"
 # 시험 명령줄의 modprobe.blacklist를 통째로 지운다. 이게 패널·터치·GPU·Wi-Fi를 막고 있었다
 sed -i 's/ modprobe\.blacklist=[^ "]*//' "$W/test.pre.dts"
+# USB gadget console as a kernel console too: if it stops before userspace the
+# text only reaches the panel, which cannot be read from another machine
+sed -i 's/log_buf_len=1M /log_buf_len=1M console=ttyGS0 /' "$W/test.pre.dts"
+grep -c 'console=ttyGS0' "$W/test.pre.dts" || true
 grep -c 'modprobe.blacklist' "$W/test.pre.dts" || true
 dtc -q -I dts -O dtb -i "$T/arch/arm64/boot/dts/mediatek" -o "$W/test.dtb" "$W/test.pre.dts"
 fdtget -t s "$W/test.dtb" /chosen bootargs

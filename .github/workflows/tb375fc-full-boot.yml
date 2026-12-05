@@ -126,6 +126,8 @@ jobs:
       - name: 본 커널 boot.img
         run: |
           set -euo pipefail
+          echo "=== initramfs modules (btrfs/ext4/ufs) ==="
+          lz4 -dc "$HOME/buntos-build/tb375fc/images/initramfs.cpio.lz4" 2>/dev/null | cpio -t 2>/dev/null | grep -E '/(btrfs|ext4|ufs_mediatek|phy_mtk_ufs)\.ko' | sed 's#.*/##' || echo "(none - may be built in)"
           bash kernel/tb375fc/test-kernel/build-full.sh 2>&1 | tee /tmp/test.log
           O=$GITHUB_WORKSPACE/.handoff/tb375fc-test-kernel/images-full
           ls -l "$O"
