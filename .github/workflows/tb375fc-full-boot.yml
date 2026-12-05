@@ -109,12 +109,15 @@ jobs:
           ln -sfn "$B/out-image" "$B/out"
           T=$B/linux-7.2.12-tb375fc; O=$B/out
           ls -d "$T" "$O" "$O/.config"
-          # 모듈의 .BTF가 커널 BTF와 맞지 않아 load가 -22로 거부된다. 시험 커널에는 BTF가
-          # 필요 없으니 설정에서 꺼서 모듈과 vmlinux 모두 BTF를 만들지 않게 한다
-          "$T/scripts/config" --file "$O/.config" --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES
+          # btrfs를 내장으로 바꾼다. 모듈로 두면 BTF 검증(-22)에서 막혀 root를 못 올린다.
+          # 내장이면 모듈 로더를 거치지 않으므로 이 문제와 무관하게 마운트된다
+          "$T/scripts/config" --file "$O/.config" -e BTRFS_FS -e BTRFS_FS_POSIX_ACL
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= olddefconfig 2>&1 | tail -n 1
-          grep -E '^CONFIG_DEBUG_INFO_BTF' "$O/.config" || echo "(BTF 옵션 없음)"
-          make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules 2>&1 | tail -n 3
+          grep -E '^CONFIG_BTRFS_FS' "$O/.config" || echo "(BTRFS_FS 항목 없음)"
+          if ! make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules > /tmp/modules.log 2>&1; then
+            echo "=== modules 빌드 실패, 마지막 40줄 ==="; tail -n 40 /tmp/modules.log; exit 1
+          fi
+          tail -n 3 /tmp/modules.log
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= modules_install INSTALL_MOD_PATH="$B/modules" 2>&1 | tail -n 2
           ls "$B/modules/lib/modules/"
           # 모듈의 .BTF가 최종 커널의 BTF와 맞지 않아 load가 거부된다(BTF: -22).
