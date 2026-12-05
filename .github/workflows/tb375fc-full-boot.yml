@@ -112,6 +112,9 @@ jobs:
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules 2>&1 | tail -n 3
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= modules_install INSTALL_MOD_PATH="$B/modules" 2>&1 | tail -n 2
           ls "$B/modules/lib/modules/"
+          # 모듈의 .BTF가 최종 커널의 BTF와 맞지 않아 load가 거부된다(BTF: -22).
+          # 시험 커널에는 BTF가 필요 없으므로 initramfs에 넣기 전에 BTF 섹션을 떼어 낸다
+          find "$B/modules" -name '*.ko' -print0 | xargs -0 -r objcopy --remove-section .BTF --remove-section .BTF.ext 2>/dev/null || true
           bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules "$B/modules" --busybox /bin/busybox
           ls -l "$B/images/initramfs.cpio.lz4"
           df -h /
