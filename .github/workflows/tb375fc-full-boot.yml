@@ -109,6 +109,11 @@ jobs:
           ln -sfn "$B/out-image" "$B/out"
           T=$B/linux-7.2.12-tb375fc; O=$B/out
           ls -d "$T" "$O" "$O/.config"
+          # 모듈의 .BTF가 커널 BTF와 맞지 않아 load가 -22로 거부된다. 시험 커널에는 BTF가
+          # 필요 없으니 설정에서 꺼서 모듈과 vmlinux 모두 BTF를 만들지 않게 한다
+          "$T/scripts/config" --file "$O/.config" --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES
+          make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= olddefconfig 2>&1 | tail -n 1
+          grep -E '^CONFIG_DEBUG_INFO_BTF' "$O/.config" || echo "(BTF 옵션 없음)"
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules 2>&1 | tail -n 3
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= modules_install INSTALL_MOD_PATH="$B/modules" 2>&1 | tail -n 2
           ls "$B/modules/lib/modules/"
