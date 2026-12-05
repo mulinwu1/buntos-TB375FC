@@ -111,7 +111,10 @@ jobs:
           ls -d "$T" "$O" "$O/.config"
           # btrfs를 내장으로 바꾼다. 모듈로 두면 BTF 검증(-22)에서 막혀 root를 못 올린다.
           # 내장이면 모듈 로더를 거치지 않으므로 이 문제와 무관하게 마운트된다
-          "$T/scripts/config" --file "$O/.config" -e BTRFS_FS -e BTRFS_FS_POSIX_ACL
+          # BTF 검증(-22)이 모든 모듈 load를 막는다. 시험 커널에는 BTF가 필요 없으니 끈다.
+          # 같은 명령에서 btrfs는 내장으로 바꿔 모듈 로더를 아예 거치지 않게 한다
+          "$T/scripts/config" --file "$O/.config" -e BTRFS_FS -e BTRFS_FS_POSIX_ACL \
+            -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES -d DEBUG_INFO
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= olddefconfig 2>&1 | tail -n 1
           grep -E '^CONFIG_BTRFS_FS' "$O/.config" || echo "(BTRFS_FS 항목 없음)"
           if ! make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules > /tmp/modules.log 2>&1; then
