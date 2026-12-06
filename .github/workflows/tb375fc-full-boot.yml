@@ -117,6 +117,11 @@ jobs:
             -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES -d DEBUG_INFO
           make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= olddefconfig 2>&1 | tail -n 1
           grep -E '^CONFIG_BTRFS_FS' "$O/.config" || echo "(BTRFS_FS 항목 없음)"
+          # 설정을 바꾸면 vmlinux.o가 무효가 된다. 이걸 다시 만들지 않고 modules만
+          # 돌리면 modpost가 심볼을 못 찾아 15만 개 unresolved로 실패한다
+          if ! make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" vmlinux > /tmp/vmlinux.log 2>&1; then
+            echo "=== vmlinux 빌드 실패, 마지막 30줄 ==="; tail -n 30 /tmp/vmlinux.log; exit 1
+          fi
           if ! make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" modules > /tmp/modules.log 2>&1; then
             echo "=== modules 빌드 실패, 마지막 40줄 ==="; tail -n 40 /tmp/modules.log; exit 1
           fi
