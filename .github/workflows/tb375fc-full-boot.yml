@@ -155,6 +155,15 @@ jobs:
           cp "$O"/boot.img "$O"/test.dtb artifacts/ 2>/dev/null || cp "$O"/* artifacts/
           ls -l artifacts
 
+      # rootfs의 모듈은 다른 워크플로가 만든 것이라 struct module 크기가 맞지 않아
+      # 적재가 거부된다. 이 빌드가 만든 모듈을 그대로 올려 기기에 넣을 수 있게 한다
+      - name: 모듈 묶음 (같은 빌드 산출)
+        run: |
+          set -euo pipefail
+          B=$HOME/buntos-build/tb375fc
+          tar -cJf artifacts/modules.tar.xz -C "$B/modules" lib
+          ls -lh artifacts/modules.tar.xz
+
       - uses: actions/upload-artifact@v4
         with:
           name: tb375fc-full-boot
