@@ -36,9 +36,12 @@ sed -i 's/ modprobe\.blacklist=[^ "]*//' "$W/test.pre.dts"
 # text only reaches the panel, which cannot be read from another machine
 sed -i 's/log_buf_len=1M /log_buf_len=1M console=ttyGS0 /' "$W/test.pre.dts"
 # clear_page에서 반복되는 DABT를 잡기 위한 진단 옵션. DEBUG_PAGEALLOC은
-# 해제된 페이지의 매핑을 지우고, page_poison은 해제된 페이지에毒을 채워
+# 해제된 페이지의 매핑을 지우고, page_poison은 해제된 페이지에독을 채워
 # 잘못된 페이지를 다시 쓰는 쪽을 찾는다. 근본 원인을 찾은 뒤에는 뺀다.
-sed -i 's/ console=tty0 / console=tty0 debug_pagealloc=on page_poison=1 /' "$W/test.pre.dts"
+# 명령줄은 bootargs = "console=tty0 ... 처럼 따옴표 바로 뒤에서 시작하므로
+# 앞에 공백을 요구하지 않는다(공백을 넣으면 한 번도 안 걸린다).
+sed -i 's/console=tty0 /console=tty0 debug_pagealloc=on page_poison=1 /' "$W/test.pre.dts"
+grep -c 'debug_pagealloc=on' "$W/test.pre.dts" || true
 grep -c 'console=ttyGS0' "$W/test.pre.dts" || true
 grep -c 'modprobe.blacklist' "$W/test.pre.dts" || true
 dtc -q -I dts -O dtb -i "$T/arch/arm64/boot/dts/mediatek" -o "$W/test.dtb" "$W/test.pre.dts"
