@@ -996,6 +996,24 @@
 
 &reserved_memory {
 	/*
+	 * The top of the 0x9ffff000 RAM block is not usable. The bootloader
+	 * reports it as System RAM and the kernel maps it, so the page
+	 * allocator hands these pages out, but EL2 (GenieZone) has no stage-2
+	 * mapping for them. The first touch - clear_page() from
+	 * post_alloc_hook() - then takes a stage-2 abort that EL2 injects into
+	 * EL1 with "DABT (lower EL), address size fault", which the kernel
+	 * reports as an unhandled exception and panics on.
+	 *
+	 * Observed crash pages, all inside this range: 0xb9e00000, 0xbbe80000,
+	 * 0xbbe81000, 0xbbedf000. Carve out up to the start of the bootloader's
+	 * mblock-28-me-vcp-reserved at 0xbeb00000. Costs ~235 MiB of 8 GiB.
+	 */
+	buntos_hole: reserved@b0000000 {
+		reg = <0 0xb0000000 0 0x0eb00000>;
+		no-map;
+	};
+
+	/*
 	 * The bootloader's three-buffer allocation behind framebuffer0. It adds
 	 * a node of its own for this memory, without no-map, but simpledrm can't
 	 * map memory that is in the linear map.
