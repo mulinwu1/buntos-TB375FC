@@ -996,20 +996,33 @@
 
 &reserved_memory {
 	/*
-	 * The top of the 0x9ffff000 RAM block is not usable. The bootloader
-	 * reports it as System RAM and the kernel maps it, so the page
-	 * allocator hands these pages out, but EL2 (GenieZone) has no stage-2
-	 * mapping for them. The first touch - clear_page() from
+	 * The top of the low 4 GiB is not usable. The bootloader hands these
+	 * three gaps between its own reserved blocks to Linux as System RAM, the
+	 * kernel maps them and the page allocator uses them, but EL2 (GenieZone)
+	 * has no stage-2 mapping for them. The first touch - clear_page() from
 	 * post_alloc_hook() - then takes a stage-2 abort that EL2 injects into
 	 * EL1 with "DABT (lower EL), address size fault", which the kernel
 	 * reports as an unhandled exception and panics on.
 	 *
-	 * Observed crash pages, all inside this range: 0xb9e00000, 0xbbe80000,
-	 * 0xbbe81000, 0xbbedf000. Carve out up to the start of the bootloader's
-	 * mblock-28-me-vcp-reserved at 0xbeb00000. Costs ~235 MiB of 8 GiB.
+	 * Crash pages seen, all inside these gaps: 0xf9e00000, 0xfbe80000,
+	 * 0xfbe81000, 0xfbedf000. 0xbbe80000 in the logs is the linear-map
+	 * offset, not the physical address: the map is at 0xffff000000000000
+	 * for phys 0x40000000, so phys = va - 0xffff000000000000 + 0x40000000.
+	 *
+	 * Costs ~57 MiB of 8 GiB.
 	 */
-	buntos_hole: reserved@b0000000 {
-		reg = <0 0xb0000000 0 0x0eb00000>;
+	buntos_hole0: reserved@f8530000 {
+		reg = <0 0xf8530000 0 0x32d0000>;
+		no-map;
+	};
+
+	buntos_hole1: reserved@fbb00000 {
+		reg = <0 0xfbb00000 0 0x100000>;
+		no-map;
+	};
+
+	buntos_hole2: reserved@fbe80000 {
+		reg = <0 0xfbe80000 0 0x2af000>;
 		no-map;
 	};
 
