@@ -15,19 +15,25 @@
 //!   같다). 제스처로 잡은 손가락은 받던 앱에서 거둔다(wl_touch.cancel). 꺼낸 막대는 그 막대 밖을 누르거나, 막대를 누른
 //!   손가락을 떼거나, 포인터를 움직일 때까지 둔다(iPadOS의 Dock처럼 손을 떼도 남는다).
 
+use std::time::Duration;
+
 use smithay::{
     backend::input::{AbsolutePositionEvent, Event, InputBackend, TouchEvent, TouchSlot},
     desktop::{PopupGrab, PopupUngrabStrategy, WindowSurfaceType, layer_map_for_output},
     input::{
         Seat, SeatHandler,
+        pointer::MotionEvent as PointerMotionEvent,
         touch::{
             DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab,
             TouchHandle, TouchInnerHandle, TouchTarget, UpEvent,
         },
     },
     output::Output,
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    },
+    utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
     wayland::shell::xdg::ToplevelSurface,
 };
 
@@ -36,6 +42,10 @@ use crate::{
     panels::Bar,
     state::BuntState,
 };
+
+/// 마지막 손가락을 뗀 뒤 포인터를 앱에서 빼내기까지 (pointer_leaves_after_touch). 앱이 떼기와 그 뒤의 호환 마우스
+/// 이벤트를 처리할 틈이다
+const POINTER_LEAVE_DELAY: Duration = Duration::from_millis(300);
 
 /// 가장자리 스와이프가 시작하는 띠의 두께 (논리 픽셀). iPadOS가 시스템 제스처 몫으로 앱에 비워 두게 하는 안전 영역과
 /// 같다: 아래는 홈 표시기 20pt, 위는 상태 막대 24pt(Face ID iPad Pro의 safeAreaInsets). GNOME Shell의 가장자리
@@ -77,6 +87,12 @@ pub fn to_global(
     let x = local.x.clamp(0.0, f64::from(output.size.w - 1).max(0.0));
     let y = local.y.clamp(0.0, f64::from(output.size.h - 1).max(0.0));
     Point::from((x, y)) + output.loc.to_f64()
+}
+
+/// 화면의 물리 픽셀 크기 (보이는 방향)
+fn visible_pixels(output: &Output) -> Option<Size<i32, Physical>> {
+    let mode = output.current_mode()?;
+    Some(output.current_transform().transform_size(mode.size))
 }
 
 /// 기기에 붙은 화면(eDP, DSI, LVDS)인지
@@ -216,6 +232,12 @@ pub struct Touch {
     pointer_idle: bool,
     /// 열린 팝업 메뉴의 그랩 (state.rs의 XdgShellHandler::grab). 손가락으로 그 밖을 누르면 닫는다
     popup_grab: Option<PopupGrab<BuntState>>,
+    /// 터치와 마우스 동기화: 손가락을 다 뗀 뒤 포인터를 둘 자리. 첫 손가락이 닿을 때 그 자리로 정하고 포인터를 그 아래
+    /// 표면에 들여보낸다(pointer_follows_touch). 마지막 손가락을 뗀 자리로 고치고, POINTER_LEAVE_DELAY 뒤에 포인터를
+    /// 그 자리로 옮겨 앱에서 빼낸다(pointer_leaves_after_touch). 그사이 사람이 포인터 장치를 쓰면(stop_following) 버린다
+    follow: Option<Point<f64, Logical>>,
+    /// 빼내기를 잰 차례. 손가락이 다시 닿으면 늘어 앞서 잰 빼내기를 버린다
+    leave_turn: u64,
 }
 
 impl Touch {
@@ -249,6 +271,12 @@ impl Touch {
     pub fn pointer_moved(&mut self) {
         self.pointer_idle = false;
         self.held = [false; 2];
+        self.stop_following();
+    }
+
+    /// 포인터를 손가락에 맞춰 둔 것을 그만둔다: 포인터 장치를 썼으니 손가락을 뗀 뒤 포인터를 앱에서 빼내지 않는다
+    pub fn stop_following(&mut self) {
+        self.follow = None;
     }
 
     /// 손가락이 막대 `on`(막대가 아니면 None)을 눌렀다. 손가락으로 꺼내 둔 다른 막대는 놓고, 누른 막대가 꺼내 둔 막대면
@@ -616,10 +644,105 @@ impl BuntState {
     }
 
     /// 장치가 한 번에 잰 손가락들의 끝. 그사이 이벤트를 받은 앱에 wl_touch.frame을 보낸다
-    pub(crate) fn on_touch_frame<I: InputBackend>(&mut self, _event: I::TouchFrameEvent) {
+    pub(crate) fn on_touch_frame<I: InputBackend>(&mut self, event: I::TouchFrameEvent) {
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
+        // 마지막 손가락을 뗀 프레임 뒤 조금 있다가 포인터를 앱에서 빼낸다. 앱은 wl_touch.frame에서 떼기를 처리하고
+        // 그 뒤에 호환 마우스 이벤트로 hover를 남기므로(Firefox는 떼기 뒤 50ms쯤에 남겼다, TB375FC) 바로 빼내면 hover가
+        // 다시 남는다
+        if self.touch.fingers.is_empty() && self.touch.follow.is_some() {
+            self.touch.leave_turn += 1;
+            let turn = self.touch.leave_turn;
+            let time = event.time_msec();
+            let source = self.loop_handle.insert_source(
+                Timer::from_duration(POINTER_LEAVE_DELAY),
+                move |_, _, state| {
+                    if state.touch.leave_turn == turn && state.touch.fingers.is_empty() {
+                        let delay = u32::try_from(POINTER_LEAVE_DELAY.as_millis()).unwrap_or(0);
+                        state.pointer_leaves_after_touch(time.wrapping_add(delay));
+                    }
+                    TimeoutAction::Drop
+                },
+            );
+            if let Err(err) = source {
+                tracing::warn!("failed to time the pointer leaving after a touch: {err}");
+            }
+        }
+    }
+
+    /// 터치와 마우스 동기화 (첫 손가락이 닿았다). 포인터를 손가락 자리 `pos`로 옮기고 그 아래 표면 `focus`에 들여보낸다.
+    /// 그래야 손가락을 쓴 뒤 마우스를 움직이지 않고 누르거나 굴려도 마지막으로 만진 자리에 간다(Windows, ChromeOS와 같다).
+    /// 전에는 포인터가 옛 자리에 남아, 터치로 다른 곳을 만진 뒤 마우스 단추를 누르면 옛 자리(예: 영상의 재생 단추)가
+    /// 눌렸고, 옛 자리의 hover도 그대로 남았다. 커서는 그리지 않는다(input_mode.rs의 cursor_shown, 손가락을 쓰면 숨는다).
+    ///
+    /// 사람의 손가락만 이 길로 온다. 에이전트의 포인터(agent.rs의 pointer_moved)와 사람 우선 규칙(agent_guard.rs)은
+    /// 건드리지 않는다. 포인터가 잡혀 있으면(메뉴, 끌기) 지금은 잡기에 맡기고 옮기지 않는다. 손가락을 뗀 뒤에 다시 본다
+    fn pointer_follows_touch(
+        &mut self,
+        pos: Point<f64, Logical>,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        time: u32,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() {
+            return;
+        }
+        pointer.motion(
+            self,
+            focus,
+            &PointerMotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// 터치와 마우스 동기화 (마지막 손가락을 뗐다). 포인터는 손가락을 뗀 자리에 두고 앱에서만 빼낸다(wl_pointer.leave).
+    /// 앱은 손가락으로 누른 단추에 호환 마우스 이벤트로 hover를 남기는데(Firefox는 마우스를 움직일 때까지 둔다), 포인터가
+    /// 떠나면 지운다. 그래서 손가락을 뗀 뒤 단추가 눌린 채(밝은 채) 남지 않는다. 마우스를 움직이거나 누르면 그 자리에서
+    /// 다시 들어간다(input.rs의 pointer_reenters)
+    ///
+    /// 손가락으로 연 메뉴(GTK 팝오버, 예: 메뉴 막대 시계의 알림 센터)는 포인터를 잡는다(state.rs의 grab). 같은 앱의 다른
+    /// 표면(바탕화면)을 누르면 앱이 스스로 메뉴를 닫는데(touch.rs의 close_menus_outside는 같은 앱이라 두었다), smithay는
+    /// 끝난 메뉴의 포인터 잡기를 다음 포인터 이벤트에야 풀고 그 움직임을 버린다. 그래서 전에는 포인터가 메뉴를 연 시계에
+    /// 남아 시계의 hover가 지워지지 않았고, 마우스를 움직이면 커서가 시계에서 나타났다(TB375FC, 사람이 영상으로 알림).
+    /// 끝난 메뉴의 잡기는 여기서 먼저 푼다. 다른 잡기(끌기, 창 옮기기, 아직 열린 메뉴)는 그대로 둔다
+    fn pointer_leaves_after_touch(&mut self, time: u32) {
+        let Some(pos) = self.touch.follow.take() else {
+            return;
+        };
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() {
+            let ended_menu = self.touch.popup_grab.as_ref().is_some_and(|grab| {
+                grab.has_ended()
+                    && (pointer.has_grab(grab.serial())
+                        || grab
+                            .previous_serial()
+                            .is_some_and(|serial| pointer.has_grab(serial)))
+            });
+            if !ended_menu {
+                return;
+            }
+            self.touch.popup_grab = None;
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        }
+        pointer.motion(
+            self,
+            None,
+            &PointerMotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     /// 터치 장치의 자리를 터치 화면의 전역 논리 좌표로 바꾼다
@@ -627,11 +750,44 @@ impl BuntState {
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
+        // 기기에 붙은 화면이 미러 복제본이면(mirror.rs) 그 화면은 Space 밖에 있다. 손가락이 닿은 곳을 복제본에
+        // 보이는 원본 장면의 자리로 옮긴다. 전에는 첫 화면(원본)으로 가서, 비율이 다르면 닿은 곳과 다른 곳을 눌렀다
+        if let Some((replica, source)) = self.builtin_replica() {
+            return self.mirrored_touch_location::<I, E>(event, &replica, &source);
+        }
         let output = self.touch_output()?;
         let geo = self.space.output_geometry(&output)?;
         let transform = output.current_transform();
         let device = event.position_transformed(native_size(transform, geo.size));
         Some(to_global(device, transform, geo))
+    }
+
+    /// 미러 복제본(`replica`)에 닿은 자리를 원본 화면(`source`)의 전역 논리 좌표로 바꾼다. 복제본은 원본을 비율을
+    /// 지켜 가운데에 보이므로(mirror::fit) 그 셈을 거꾸로 푼다. 검은 띠에 닿으면 원본의 가장자리로 둔다
+    fn mirrored_touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+        &self,
+        event: &E,
+        replica: &Output,
+        source: &Output,
+    ) -> Option<Point<f64, Logical>> {
+        let replica_size = visible_pixels(replica)?;
+        let source_size = visible_pixels(source)?;
+        let source_geo = self.space.output_geometry(source)?;
+        // 패널 본디 방향의 장치 좌표를 복제본에 보이는 방향의 픽셀로 (to_global과 같은 셈, 배율 1)
+        let transform = replica.current_transform();
+        let screen: Size<i32, Logical> = (replica_size.w, replica_size.h).into();
+        let device = event.position_transformed(native_size(transform, screen));
+        let local = to_global(device, transform, Rectangle::from_size(screen));
+        let at: Point<f64, Physical> = (
+            local.x / f64::from(screen.w.max(1)),
+            local.y / f64::from(screen.h.max(1)),
+        )
+            .into();
+        let on_source = crate::mirror::to_source(at, source_size, replica_size);
+        let last = |size: i32| f64::from(size - 1).max(0.0);
+        let x = (on_source.x * f64::from(source_geo.size.w)).clamp(0.0, last(source_geo.size.w));
+        let y = (on_source.y * f64::from(source_geo.size.h)).clamp(0.0, last(source_geo.size.h));
+        Some(Point::from((x, y)) + source_geo.loc.to_f64())
     }
 
     /// 터치 화면이 붙은 화면: 기기에 붙은 화면이 먼저고, 없으면(QEMU) 첫 화면이다(smithay anvil과 같다). 장치마다 화면을
@@ -684,6 +840,13 @@ impl BuntState {
             }
         }
         if finger.route == Route::Client {
+            // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch). 앞서 잰
+            // 빼내기는 버린다
+            self.touch.leave_turn += 1;
+            if self.touch.fingers.is_empty() {
+                self.touch.follow = Some(pos);
+                self.pointer_follows_touch(pos, finger.focus.clone(), time);
+            }
             touch.down(
                 self,
                 finger.focus.clone(),
@@ -794,6 +957,10 @@ impl BuntState {
         };
         let finger = self.touch.fingers.remove(index);
         self.forget_swipe(slot);
+        // 포인터는 마지막 손가락을 뗀 자리에 둔다 (pointer_leaves_after_touch)
+        if self.touch.fingers.is_empty() && self.touch.follow.is_some() {
+            self.touch.follow = Some(finger.position);
+        }
         match finger.route {
             Route::Screenshot => self.screenshot_touch_up(finger.position),
             Route::Client => self.note_release(finger.position),
@@ -962,6 +1129,15 @@ impl BuntState {
 
     /// 손가락이 열린 팝업 메뉴 밖(다른 앱의 표면이나 빈 곳)을 눌렀으면 메뉴를 모두 닫는다. 포인터로 밖을 누를 때 smithay의
     /// PopupPointerGrab이 하는 것과 같다. 같은 앱의 표면(메뉴 막대의 다른 항목 등)을 누르면 그 앱이 정하게 둔다
+    /// 손가락으로 연 메뉴의 잡기를 끝내고 메뉴를 닫는다(popup_done). 잠글 때 부른다 (session_lock.rs의 close_all_menus)
+    pub(crate) fn end_touch_menu_grab(&mut self) {
+        if let Some(mut grab) = self.touch.popup_grab.take()
+            && !grab.has_ended()
+        {
+            grab.ungrab(PopupUngrabStrategy::All);
+        }
+    }
+
     fn close_menus_outside(&mut self, touched: Option<&WlSurface>) {
         let Some(mut grab) = self.touch.popup_grab.take() else {
             return;

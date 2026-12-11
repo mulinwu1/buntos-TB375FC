@@ -1,0 +1,256 @@
+From: buntOS contributors
+Subject: [PATCH] drm/mediatek: add the DisplayPort path of MT6897
+
+- mtk_dpi: the DP_INTF of MT6897 is that of MT8195. Its pixel clock is TVDPLL
+  divided by 4, 8 or 16 for four pixels per clock, so TVDPLL runs at one, two
+  or four times the pixel rate, as in the vendor table. It now takes runtime
+  PM, as the CRTC of a path through several controllers powers each component.
+- The external path goes from the third overlay of ovlsys0 to the DP_INTF of
+  dispsys0, through two controllers like the main path. A CRTC takes a mutex
+  only in the controllers of its path, and only the main path holds the
+  bootloader's power domains.
+
+
+---
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -188,7 +188,8 @@
+ 
+ 	mtk_mutex_put(mtk_crtc->mutex);
+ 	for (i = 1; i < mtk_crtc->num_controllers; i++)
+-		mtk_mutex_put(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_put(mtk_crtc->controller_mutex[i]);
+ #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+ 	if (mtk_crtc->cmdq_client.chan) {
+ 		cmdq_pkt_destroy(&mtk_crtc->cmdq_client, &mtk_crtc->cmdq_handle);
+@@ -452,6 +453,8 @@
+ 		return mtk_mutex_prepare(mtk_crtc->mutex);
+ 
+ 	for (i = 0; i < mtk_crtc->num_controllers; i++) {
++		if (!mtk_crtc->controller_mutex[i])
++			continue;
+ 		ret = mtk_mutex_prepare(mtk_crtc->controller_mutex[i]);
+ 		if (ret < 0)
+ 			goto err_unprepare;
+@@ -461,7 +464,8 @@
+ 
+ err_unprepare:
+ 	while (--i >= 0)
+-		mtk_mutex_unprepare(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_unprepare(mtk_crtc->controller_mutex[i]);
+ 
+ 	return ret;
+ }
+@@ -476,7 +480,8 @@
+ 	}
+ 
+ 	for (i = mtk_crtc->num_controllers - 1; i >= 0; i--)
+-		mtk_mutex_unprepare(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_unprepare(mtk_crtc->controller_mutex[i]);
+ }
+ 
+ /* The index of the last component of the pipe that holds a component */
+@@ -499,7 +504,8 @@
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < mtk_crtc->num_controllers; i++)
+-		mtk_mutex_clear(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_clear(mtk_crtc->controller_mutex[i]);
+ 
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 		unsigned int id = mtk_crtc->ddp_comp[i]->id;
+@@ -529,7 +535,8 @@
+ 	}
+ 
+ 	for (i = 0; i < mtk_crtc->num_controllers; i++)
+-		mtk_mutex_enable(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_enable(mtk_crtc->controller_mutex[i]);
+ }
+ 
+ static void mtk_crtc_controllers_disconnect(struct mtk_crtc *mtk_crtc)
+@@ -538,7 +545,8 @@
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < mtk_crtc->num_controllers; i++)
+-		mtk_mutex_disable(mtk_crtc->controller_mutex[i]);
++		if (mtk_crtc->controller_mutex[i])
++			mtk_mutex_disable(mtk_crtc->controller_mutex[i]);
+ 
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 		unsigned int id = mtk_crtc->ddp_comp[i]->id;
+@@ -1477,19 +1485,27 @@
+ 	if (path == priv->data->main_path && priv->data->num_controllers) {
+ 		mtk_crtc->controllers = priv->data->main_controllers;
+ 		mtk_crtc->second_pipe = priv->data->second_pipe;
++	} else if (path == priv->data->ext_path && priv->data->ext_controllers) {
++		mtk_crtc->controllers = priv->data->ext_controllers;
++	}
++
++	if (mtk_crtc->controllers) {
+ 		mtk_crtc->controller_mutex[0] = mtk_crtc->mutex;
+ 
+ 		for (i = 0; i < priv->data->num_controllers; i++) {
+ 			mtk_crtc->controller_mmsys[i] = priv->controller_mmsys_dev[i];
+ 
+-			if (i)
+-				mtk_crtc->controller_mutex[i] =
+-					mtk_mutex_get(priv->controller_mutex_dev[i]);
++			/* A path takes a mutex only in the controllers it goes through */
++			if (!i || !memchr(mtk_crtc->controllers, i, path_len))
++				continue;
++			mtk_crtc->controller_mutex[i] =
++				mtk_mutex_get(priv->controller_mutex_dev[i]);
+ 			if (IS_ERR(mtk_crtc->controller_mutex[i])) {
+ 				ret = PTR_ERR(mtk_crtc->controller_mutex[i]);
+ 				dev_err(dev, "Failed to get mutex %d: %d\n", i, ret);
+-				while (--i >= 0)
+-					mtk_mutex_put(mtk_crtc->controller_mutex[i]);
++				while (--i > 0)
++					if (mtk_crtc->controller_mutex[i])
++						mtk_mutex_put(mtk_crtc->controller_mutex[i]);
+ 				return ret;
+ 			}
+ 		}
+@@ -1553,7 +1569,8 @@
+ 	 * driver that goes away would take them away from under its DMA. Nothing stops
+ 	 * it before the first commit. The hold stays after that, see boot_power.
+ 	 */
+-	if (mtk_crtc->num_controllers && !mtk_crtc_power_on(mtk_crtc))
++	if (path == priv->data->main_path && mtk_crtc->num_controllers &&
++	    !mtk_crtc_power_on(mtk_crtc))
+ 		mtk_crtc->boot_power = true;
+ 
+ 	if (gamma_lut_size)
+diff --git a/drivers/gpu/drm/mediatek/mtk_dpi.c b/drivers/gpu/drm/mediatek/mtk_dpi.c
+--- a/drivers/gpu/drm/mediatek/mtk_dpi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dpi.c
+@@ -15,6 +15,7 @@
+ #include <linux/of_graph.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/soc/mediatek/mtk-mmsys.h>
+ #include <linux/types.h>
+ 
+@@ -1124,6 +1125,15 @@
+ 	{ 70000 - 1, 4 }, { 200000 - 1, 2 }, { U32_MAX, 1 }
+ };
+ 
++/*
++ * The pixel clock of MT6897 is TVDPLL divided by 4, 8 or 16, through the "dp"
++ * mux. Each iteration takes four pixels, so TVDPLL runs at one, two or four
++ * times the pixel rate, as in the vendor table.
++ */
++static const struct mtk_dpi_factor dpi_factor_mt6897_dp_intf[] = {
++	{ 200000 - 1, 4 }, { 400000 - 1, 2 }, { U32_MAX, 1 }
++};
++
+ static const struct mtk_dpi_conf mt8173_conf = {
+ 	.dpi_factor = dpi_factor_mt8173,
+ 	.num_dpi_factor = ARRAY_SIZE(dpi_factor_mt8173),
+@@ -1249,6 +1259,21 @@
+ 	.input_2p_en_bit = DPINTF_INPUT_2P_EN,
+ };
+ 
++static const struct mtk_dpi_conf mt6897_dpintf_conf = {
++	.dpi_factor = dpi_factor_mt6897_dp_intf,
++	.num_dpi_factor = ARRAY_SIZE(dpi_factor_mt6897_dp_intf),
++	.max_clock_khz = 600000,
++	.output_fmts = mt8195_dp_intf_output_fmts,
++	.num_output_fmts = ARRAY_SIZE(mt8195_dp_intf_output_fmts),
++	.pixels_per_iter = 4,
++	.dimension_mask = DPINTF_HPW_MASK,
++	.hvsize_mask = DPINTF_HSIZE_MASK,
++	.channel_swap_shift = DPINTF_CH_SWAP,
++	.yuv422_en_bit = DPINTF_YUV422_EN,
++	.csc_enable_bit = DPINTF_CSC_ENABLE,
++	.input_2p_en_bit = DPINTF_INPUT_2P_EN,
++};
++
+ static int mtk_dpi_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1308,6 +1333,14 @@
+ 	if (dpi->irq < 0)
+ 		return dpi->irq;
+ 
++	/*
++	 * On a path through several controllers each component powers its own
++	 * domain through runtime PM.
++	 */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
+ 	dpi->next_bridge = devm_drm_of_get_bridge(dpi->dev, dpi->dev->of_node, 1, -1);
+ 	if (IS_ERR(dpi->next_bridge) && PTR_ERR(dpi->next_bridge) == -ENODEV) {
+ 		/* Old devicetree has only one endpoint */
+@@ -1340,6 +1373,7 @@
+ 
+ static const struct of_device_id mtk_dpi_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2701-dpi", .data = &mt2701_conf },
++	{ .compatible = "mediatek,mt6897-dp-intf", .data = &mt6897_dpintf_conf },
+ 	{ .compatible = "mediatek,mt8173-dpi", .data = &mt8173_conf },
+ 	{ .compatible = "mediatek,mt8183-dpi", .data = &mt8183_conf },
+ 	{ .compatible = "mediatek,mt8186-dpi", .data = &mt8186_conf },
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -262,6 +262,20 @@
+ 	MT6897_DISPSYS1,
+ };
+ 
++/*
++ * The DisplayPort output of the USB-C port: the third overlay of ovlsys0 crosses
++ * to dispsys0 on a relay of its own and leaves there for the DP transmitter.
++ */
++static const unsigned int mt6897_mtk_ddp_ext[] = {
++	DDP_COMPONENT_OVL_2L2,
++	DDP_COMPONENT_DP_INTF0,
++};
++
++static const u8 mt6897_ext_controllers[] = {
++	MT6897_OVLSYS0,
++	MT6897_DISPSYS0,
++};
++
+ static const struct mtk_mmsys_driver_data mt2701_mmsys_driver_data = {
+ 	.main_path = mt2701_mtk_ddp_main,
+ 	.main_len = ARRAY_SIZE(mt2701_mtk_ddp_main),
+@@ -294,6 +308,9 @@
+ 	.main_path = mt6897_mtk_ddp_main,
+ 	.main_len = ARRAY_SIZE(mt6897_mtk_ddp_main),
+ 	.main_controllers = mt6897_main_controllers,
++	.ext_path = mt6897_mtk_ddp_ext,
++	.ext_len = ARRAY_SIZE(mt6897_mtk_ddp_ext),
++	.ext_controllers = mt6897_ext_controllers,
+ 	.num_controllers = MT6897_NUM_CONTROLLERS,
+ 	.second_pipe = 3,
+ 	.mmsys_dev_num = 1,
+@@ -938,6 +955,8 @@
+ 	  .data = (void *)MTK_DPI },
+ 	{ .compatible = "mediatek,mt8186-dpi",
+ 	  .data = (void *)MTK_DPI },
++	{ .compatible = "mediatek,mt6897-dp-intf",
++	  .data = (void *)MTK_DP_INTF },
+ 	{ .compatible = "mediatek,mt8188-dp-intf",
+ 	  .data = (void *)MTK_DP_INTF },
+ 	{ .compatible = "mediatek,mt8192-dpi",
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.h b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+@@ -44,6 +44,8 @@
+ 	 * the main path, and how many there are.
+ 	 */
+ 	const u8 *main_controllers;
++	/* The same for the external path, which has one pipe */
++	const u8 *ext_controllers;
+ 	unsigned int num_controllers;
+ 	/*
+ 	 * The first component of the second pipe of the main path, which takes

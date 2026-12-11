@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     error::Error,
     ffi::OsString,
     os::{
@@ -184,6 +185,8 @@ pub struct BuntState {
     pub caps_timer: Option<RegistrationToken>,
     /// 붙어 있는 키보드의 종류. 지구본 키를 ⌘로 쓰는 키보드를 가린다 (keyboard_kind.rs)
     pub keyboard_kinds: crate::keyboard_kind::KeyboardKinds,
+    /// 덮개와 클램쉘 모드 (lid.rs)
+    pub lid: crate::lid::Lid,
     /// 수정 키만 누르는 중 (⌃⇧ 같은 조합 단축키)
     pub modifier_chord: Option<ModifierChord>,
     /// 키 처리가 끝난 뒤 할 수정 키 조합 단축키
@@ -213,12 +216,15 @@ pub struct BuntState {
     pub prefs: Prefs,
     /// 메뉴 막대와 Dock을 언제 가리는지 (셸이 알려 준다)
     pub panels: Panels,
-    /// 메뉴 막대와 Dock이 보이는 정도 (Bar::index 순서)
-    bars: [Reveal; 2],
+    /// 메뉴 막대와 Dock이 보이는 정도. 화면(출력 이름)마다 Bar::index 순서다. 메뉴 막대는 화면마다
+    /// 있고, Dock은 한 화면에만 있다
+    bars: HashMap<String, [Reveal; 2]>,
+    /// Dock이 다른 화면으로 옮겨 가는 중: 앞 화면에서 내려가 숨은 뒤 옮겨 올라온다
+    dock_move: Option<DockMove>,
     /// 꺼낸 막대를 다시 숨길 때를 기다리는 타이머와 그때
     bar_timer: Option<(RegistrationToken, Instant)>,
-    /// 마지막으로 본 창 영역 (보통 창, 최대화, 전체 화면). 막대가 바뀌면 달라진다
-    window_areas: Option<[Rectangle<i32, Logical>; 3]>,
+    /// 마지막으로 본 창 영역 (화면마다 보통 창, 최대화, 전체 화면). 막대가 바뀌면 달라진다
+    window_areas: Option<Vec<[Rectangle<i32, Logical>; 3]>>,
     refill_timer: Option<RegistrationToken>,
     pub dbus: dbus::Service,
     pub input_method_process: InputMethodProcess,
@@ -396,6 +402,7 @@ impl BuntState {
             caps_key: crate::caps_lock::CapsKey::default(),
             caps_timer: None,
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
+            lid: crate::lid::Lid::default(),
             modifier_chord: None,
             chord_hit: None,
             keyboard_shortcuts_inhibit_state,
@@ -410,7 +417,8 @@ impl BuntState {
             recording: None,
             prefs,
             panels: Panels::default(),
-            bars: [Reveal::default(); 2],
+            bars: HashMap::new(),
+            dock_move: None,
             bar_timer: None,
             window_areas: None,
             refill_timer: None,
@@ -883,16 +891,18 @@ impl BuntState {
         &self,
         root: &WlSurface,
     ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
+        // 팝업은 부모가 있는 화면 안에 맞춘다: 창은 창이 있는 화면, 레이어(메뉴 막대)는 그 레이어의 화면
         if let Some(window) = self.window_for_surface(root) {
-            let output = self.space.outputs().next()?;
-            let output_geo = self.space.output_geometry(output)?;
+            let output = self.window_screen(&window)?;
+            let output_geo = self.space.output_geometry(&output)?;
             return Some((output_geo, self.space.element_geometry(&window)?.loc));
         }
-        let output_geo = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))?;
+        let output = self.space.outputs().find(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
+                .is_some()
+        })?;
+        let output_geo = self.space.output_geometry(output)?;
         Some((output_geo, self.layer_origin(root)?))
     }
 
@@ -913,15 +923,54 @@ impl BuntState {
     }
 
     /// 창을 옮기거나 크기를 바꿀 때 창의 위쪽 끝이 올라갈 수 있는 가장 높은 곳 (메뉴 막대 아래 끝.
-    /// 메뉴 막대가 늘 숨으면 화면 위 끝)
-    pub fn window_top(&self) -> Option<i32> {
-        self.usable_area().map(|area| area.loc.y)
+    /// 메뉴 막대가 늘 숨으면 화면 위 끝). 끄는 포인터나 손가락이 있는 화면(`at`)의 것이다: 화면마다 메뉴 막대가 있다.
+    ///
+    /// 자리는 부르는 쪽이 넘긴다. 전에는 여기서 포인터의 지금 자리를 읽었는데, 마우스로 창을 끄는 그랩(grabs.rs의
+    /// MoveSurfaceGrab, ResizeSurfaceGrab)은 smithay가 포인터의 잠금을 쥔 채 부르므로 같은 잠금을 다시 기다려
+    /// 컴포지터가 멈췄다(TB375FC, 2026-12-08: 터치패드로 창을 끌자 화면·마우스·터치가 모두 멈춤)
+    pub fn window_top(&self, at: Point<f64, Logical>) -> Option<i32> {
+        let output = self
+            .space
+            .output_under(at)
+            .next()
+            .or_else(|| self.space.outputs().next())?
+            .clone();
+        self.window_area_on(&output, Fill::Normal)
+            .map(|area| area.loc.y)
+    }
+
+    /// 창이 있는 화면: 창과 가장 많이 겹치는 화면. 어느 화면과도 겹치지 않으면 주 디스플레이(첫 출력)
+    pub(crate) fn output_for(&self, geo: Rectangle<i32, Logical>) -> Option<Output> {
+        self.space
+            .outputs()
+            .filter_map(|output| {
+                let shared = self.space.output_geometry(output)?.intersection(geo)?;
+                Some((
+                    i64::from(shared.size.w) * i64::from(shared.size.h),
+                    output.clone(),
+                ))
+            })
+            .max_by_key(|(shared, _)| *shared)
+            .map(|(_, output)| output)
+            .or_else(|| self.space.outputs().next().cloned())
+    }
+
+    fn window_screen(&self, window: &Window) -> Option<Output> {
+        match self.space.element_geometry(window) {
+            Some(geo) => self.output_for(geo),
+            None => self.space.outputs().next().cloned(),
+        }
+    }
+
+    /// 주 디스플레이(첫 출력)에서 창이 놓일 영역
+    fn window_area(&self, fill: Fill) -> Option<Rectangle<i32, Logical>> {
+        let output = self.space.outputs().next()?.clone();
+        self.window_area_on(&output, fill)
     }
 
     /// 창이 놓일 영역 (전역 좌표). 출력 전체에서 그 창이 덮지 않는 레이어의 독점 영역을 뺀다.
     /// 메뉴 막대와 Dock은 자동 가리기 설정(panels)을 따르고, 다른 레이어는 전체 화면 창만 덮는다
-    fn window_area(&self, fill: Fill) -> Option<Rectangle<i32, Logical>> {
-        let output = self.space.outputs().next()?;
+    fn window_area_on(&self, output: &Output, fill: Fill) -> Option<Rectangle<i32, Logical>> {
         let mut area = self.space.output_geometry(output)?;
         // 화면 키보드(osk.rs)의 위쪽 끝. keyboard_top도 레이어 맵을 잠그므로 맵을 잠그기 전에 읽는다
         let keyboard_top = self.keyboard_top(output);
@@ -976,47 +1025,130 @@ impl BuntState {
         }
     }
 
-    /// 앞에 있는(키보드를 받는) 창이 (최대화, 전체 화면)인지
-    fn front_window_fills(&self) -> (bool, bool) {
-        self.space
+    /// 그 화면의 앞 창이 (최대화, 전체 화면)인지. 키보드를 받는 창이 그 화면에 있으면 그 창이고, 아니면
+    /// 그 화면에서 맨 위에 쌓인 창이다 (화면마다 막대가 있다)
+    fn front_window_fills_on(&self, output: &Output) -> (bool, bool) {
+        let on_output: Vec<&Window> = self
+            .space
             .elements()
-            .find_map(|window| {
-                let toplevel = window.toplevel()?;
-                Self::has_state(toplevel, xdg_toplevel::State::Activated).then(|| {
-                    (
-                        Self::has_state(toplevel, xdg_toplevel::State::Maximized),
-                        Self::has_state(toplevel, xdg_toplevel::State::Fullscreen),
-                    )
-                })
+            .filter(|window| !windows::is_hidden(window))
+            .filter(|window| self.window_screen(window).as_ref() == Some(output))
+            .collect();
+        let activated = on_output.iter().copied().find(|window| {
+            window
+                .toplevel()
+                .is_some_and(|toplevel| Self::has_state(toplevel, xdg_toplevel::State::Activated))
+        });
+        activated
+            .or_else(|| on_output.last().copied())
+            .and_then(|window| window.toplevel())
+            .map(|toplevel| {
+                (
+                    Self::has_state(toplevel, xdg_toplevel::State::Maximized),
+                    Self::has_state(toplevel, xdg_toplevel::State::Fullscreen),
+                )
             })
             .unwrap_or((false, false))
+    }
+
+    /// 화면 하나의 막대 하나가 보이는 정도
+    fn reveal(&self, output: &Output, bar: Bar) -> Reveal {
+        self.bars
+            .get(&output.name())
+            .map(|reveals| reveals[bar.index()])
+            .unwrap_or_default()
+    }
+
+    fn reveal_mut(&mut self, output: &Output, bar: Bar) -> &mut Reveal {
+        &mut self
+            .bars
+            .entry(output.name())
+            .or_insert([Reveal::default(); 2])[bar.index()]
+    }
+
+    /// Dock이 있는 화면
+    fn dock_output(&self) -> Option<Output> {
+        self.space
+            .outputs()
+            .find(|output| {
+                layer_map_for_output(output)
+                    .layers()
+                    .any(|layer| self.bar_of(layer) == Some(Bar::Dock))
+            })
+            .cloned()
+    }
+
+    /// Dock을 다른 화면으로 옮기기 시작한다: 지금 화면에서 내려가 숨긴다 (macOS처럼 Dock이 없는 화면의 아래 끝에
+    /// 포인터를 밀었을 때)
+    fn start_dock_move(&mut self, from: &Output, to: &Output, now: Instant) {
+        tracing::info!("Dock moves from {} to {}", from.name(), to.name());
+        self.reveal_mut(from, Bar::Dock).set(false, now);
+        self.dock_move = Some(DockMove {
+            to: to.name(),
+            since: now,
+        });
+    }
+
+    /// 내려가 숨은 Dock을 새 화면으로 옮겨 올라오게 한다. 아직 내려가는 중이면 아무것도 하지 않는다
+    fn finish_dock_move(&mut self, now: Instant) {
+        let Some(moving) = self.dock_move.as_ref() else {
+            return;
+        };
+        if now.saturating_duration_since(moving.since) < panels::SLIDE {
+            return;
+        }
+        let to = moving.to.clone();
+        self.dock_move = None;
+        let Some(from) = self.dock_output() else {
+            return;
+        };
+        let target = self
+            .space
+            .outputs()
+            .find(|output| output.name() == to)
+            .cloned();
+        let Some(target) = target.filter(|target| *target != from) else {
+            // 옮길 화면이 그새 빠졌다. 제자리에서 다시 올린다
+            self.reveal_mut(&from, Bar::Dock).set(true, now);
+            return;
+        };
+        let dock = layer_map_for_output(&from)
+            .layers()
+            .find(|layer| self.bar_of(layer) == Some(Bar::Dock))
+            .cloned();
+        let Some(dock) = dock else {
+            return;
+        };
+        layer_map_for_output(&from).unmap_layer(&dock);
+        if let Err(err) = layer_map_for_output(&target).map_layer(&dock) {
+            tracing::warn!("failed to move the Dock: {err}");
+            let _ = layer_map_for_output(&from).map_layer(&dock);
+            return;
+        }
+        *self.reveal_mut(&from, Bar::Dock) = Reveal::default();
+        *self.reveal_mut(&target, Bar::Dock) = Reveal::arriving(now);
+        self.watch_window_areas();
     }
 
     /// 막대가 미끄러지는 중이다 (udev.rs의 is_animating)
     pub fn bars_sliding(&self) -> bool {
         let now = Instant::now();
-        self.bars.iter().any(|bar| bar.sliding(now))
+        self.dock_move.is_some() || self.bars.values().flatten().any(|bar| bar.sliding(now))
     }
 
     /// 그 막대가 숨었는지(숨는 중 포함). 막대 표면이 없으면 거짓이다. 손가락의 가장자리 스와이프가 쓴다 (touch.rs)
     pub(crate) fn bar_hidden(&self, bar: Bar) -> bool {
-        !self.bars[bar.index()].shown()
-            && self.space.outputs().next().is_some_and(|output| {
-                layer_map_for_output(output)
+        self.space.outputs().next().is_some_and(|output| {
+            !self.reveal(output, bar).shown()
+                && layer_map_for_output(output)
                     .layers()
                     .any(|layer| self.bar_of(layer) == Some(bar))
-            })
+        })
     }
 
     /// 막대를 숨길지 꺼낼지 다시 정한다 (panels.rs). 포인터가 움직일 때(`pointer`는 새 위치), 화면을
     /// 그릴 때, 숨기기를 기다리던 때가 됐을 때 부른다
     pub fn update_bars(&mut self, pointer: Option<Point<f64, Logical>>) {
-        let Some(output) = self.space.outputs().next().cloned() else {
-            return;
-        };
-        let Some(output_geo) = self.space.output_geometry(&output) else {
-            return;
-        };
         let pointer = pointer
             .or_else(|| {
                 self.seat
@@ -1024,51 +1156,82 @@ impl BuntState {
                     .map(|pointer| pointer.current_location())
             })
             .unwrap_or_default();
-        let (maximized, fullscreen) = self.front_window_fills();
         // 손가락을 쓴 뒤로 포인터를 움직이지 않았으면 포인터 자리로는 막대를 꺼내거나 붙들지 않는다 (touch.rs). 터치만 쓰면
         // 포인터가 그 자리(처음에는 화면 왼쪽 위)에 머물러, 숨은 메뉴 막대를 꺼내고 숨지 못하게 붙들었다
         let pointer_active = !self.touch.pointer_idle();
         let now = Instant::now();
+        self.finish_dock_move(now);
+        let dock_output = self.dock_output();
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let mut next: Option<Instant> = None;
-        for bar in Bar::ALL {
-            let found = {
-                let map = layer_map_for_output(&output);
-                map.layers()
-                    .find(|layer| self.bar_of(layer) == Some(bar))
-                    .and_then(|layer| {
-                        let mut geo = map.layer_geometry(layer)?;
-                        geo.loc += output_geo.loc;
-                        let menu_open = PopupManager::popups_for_surface(layer.wl_surface())
-                            .next()
-                            .is_some();
-                        Some((geo, menu_open))
-                    })
-            };
-            let Some((geo, menu_open)) = found else {
+        for output in &outputs {
+            let Some(output_geo) = self.space.output_geometry(output) else {
                 continue;
             };
-            let at_edge = pointer_active
-                && match bar {
-                    Bar::MenuBar => pointer.y < f64::from(output_geo.loc.y) + panels::EDGE,
-                    Bar::Dock => {
-                        pointer.y >= f64::from(output_geo.loc.y + output_geo.size.h) - panels::EDGE
-                            && pointer.x >= f64::from(geo.loc.x)
-                            && pointer.x < f64::from(geo.loc.x + geo.size.w)
-                    }
+            let on_output = output_geo.to_f64().contains(pointer);
+            let bottom = f64::from(output_geo.loc.y + output_geo.size.h);
+            let (maximized, fullscreen) = self.front_window_fills_on(output);
+            for bar in Bar::ALL {
+                let found = {
+                    let map = layer_map_for_output(output);
+                    map.layers()
+                        .find(|layer| self.bar_of(layer) == Some(bar))
+                        .and_then(|layer| {
+                            let mut geo = map.layer_geometry(layer)?;
+                            geo.loc += output_geo.loc;
+                            let menu_open = PopupManager::popups_for_surface(layer.wl_surface())
+                                .next()
+                                .is_some();
+                            Some((geo, menu_open))
+                        })
                 };
-            let covered = self.bar_mode(bar).hides(maximized, fullscreen);
-            let input = BarInput {
-                covered,
-                at_edge,
-                inside: pointer_active && geo.to_f64().contains(pointer),
-                // 최소화 효과가 도는 동안과 가장자리에서 밀어 꺼낸 동안(touch.rs)에는 숨은 막대를 꺼내 둔다 (minimize.rs)
-                menu_open: menu_open
-                    || (bar == Bar::Dock && self.minimize_effects.reveals_dock())
-                    || self.touch.keeps_bar(bar, covered),
-            };
-            if let Some(at) = panels::decide(&mut self.bars[bar.index()], input, now) {
-                next = Some(next.map_or(at, |next| next.min(at)));
+                let Some((geo, menu_open)) = found else {
+                    // Dock이 없는 화면의 아래 끝에 포인터를 밀면 Dock이 그 화면으로 옮겨 간다 (macOS)
+                    if bar == Bar::Dock
+                        && pointer_active
+                        && on_output
+                        && pointer.y >= bottom - panels::EDGE
+                        && self.dock_move.is_none()
+                        && let Some(from) = dock_output.as_ref().filter(|from| *from != output)
+                    {
+                        self.start_dock_move(from, output, now);
+                        let at = now + panels::SLIDE;
+                        next = Some(next.map_or(at, |next| next.min(at)));
+                    }
+                    continue;
+                };
+                // 옮겨 가는 Dock은 다 내려갈 때까지 그대로 둔다
+                if bar == Bar::Dock && self.dock_move.is_some() {
+                    continue;
+                }
+                let at_edge = pointer_active
+                    && on_output
+                    && match bar {
+                        Bar::MenuBar => pointer.y < f64::from(output_geo.loc.y) + panels::EDGE,
+                        Bar::Dock => {
+                            pointer.y >= bottom - panels::EDGE
+                                && pointer.x >= f64::from(geo.loc.x)
+                                && pointer.x < f64::from(geo.loc.x + geo.size.w)
+                        }
+                    };
+                let covered = self.bar_mode(bar).hides(maximized, fullscreen);
+                let input = BarInput {
+                    covered,
+                    at_edge,
+                    inside: pointer_active && geo.to_f64().contains(pointer),
+                    // 최소화 효과가 도는 동안과 가장자리에서 밀어 꺼낸 동안(touch.rs)에는 숨은 막대를 꺼내 둔다 (minimize.rs)
+                    menu_open: menu_open
+                        || (bar == Bar::Dock && self.minimize_effects.reveals_dock())
+                        || self.touch.keeps_bar(bar, covered),
+                };
+                if let Some(at) = panels::decide(self.reveal_mut(output, bar), input, now) {
+                    next = Some(next.map_or(at, |next| next.min(at)));
+                }
             }
+        }
+        if let Some(moving) = &self.dock_move {
+            let at = moving.since + panels::SLIDE;
+            next = Some(next.map_or(at, |next| next.min(at)));
         }
         if let Some(at) = next {
             self.schedule_bar_check(at);
@@ -1099,6 +1262,7 @@ impl BuntState {
     /// 미끄러진 만큼 화면 밖으로 옮기고, 다 숨은 막대는 None이다 (그리지 않고 입력도 보내지 않는다)
     fn layer_offset(
         &self,
+        output: &Output,
         layer: &LayerSurface,
         geo: Rectangle<i32, Logical>,
         output_h: i32,
@@ -1107,7 +1271,7 @@ impl BuntState {
         let Some(bar) = self.bar_of(layer) else {
             return Some(Point::default());
         };
-        let value = self.bars[bar.index()].value(now);
+        let value = self.reveal(output, bar).value(now);
         if value <= 0.0 {
             return None;
         }
@@ -1131,7 +1295,7 @@ impl BuntState {
             .filter_map(|layer| {
                 self.bar_of(layer)?;
                 let geo = map.layer_geometry(layer)?;
-                let offset = self.layer_offset(layer, geo, output_h, now);
+                let offset = self.layer_offset(output, layer, geo, output_h, now);
                 (offset != Some(Point::default())).then(|| render::BarPlace {
                     layer: layer.clone(),
                     at: offset.map(|offset| geo.loc + offset),
@@ -1154,7 +1318,8 @@ impl BuntState {
         [Layer::Overlay, Layer::Top].into_iter().find_map(|kind| {
             map.layers_on(kind).rev().find_map(|layer| {
                 let geo = map.layer_geometry(layer)?;
-                let loc = geo.loc + self.layer_offset(layer, geo, output_geo.size.h, now)?;
+                let loc =
+                    geo.loc + self.layer_offset(output, layer, geo, output_geo.size.h, now)?;
                 let (surface, at) =
                     layer.surface_under(relative - loc.to_f64(), WindowSurfaceType::ALL)?;
                 Some((layer.clone(), surface, (at + loc + output_geo.loc).to_f64()))
@@ -1181,17 +1346,23 @@ impl BuntState {
     /// 레이어가 바뀐 뒤 부른다. 창 영역이 달라졌으면(막대의 독점 영역, 자동 가리기) 조금 뒤
     /// 화면을 채우는 창을 다시 맞춘다
     fn watch_window_areas(&mut self) {
-        let areas = match (
-            self.usable_area(),
-            self.window_area(Fill::Maximized),
-            self.window_area(Fill::Fullscreen),
-        ) {
-            (Some(usable), Some(maximized), Some(fullscreen)) => [usable, maximized, fullscreen],
-            _ => return,
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let areas: Option<Vec<[Rectangle<i32, Logical>; 3]>> = outputs
+            .iter()
+            .map(|output| {
+                Some([
+                    self.window_area_on(output, Fill::Normal)?,
+                    self.window_area_on(output, Fill::Maximized)?,
+                    self.window_area_on(output, Fill::Fullscreen)?,
+                ])
+            })
+            .collect();
+        let Some(areas) = areas else {
+            return;
         };
         if self
             .window_areas
-            .replace(areas)
+            .replace(areas.clone())
             .is_some_and(|old| old != areas)
         {
             self.schedule_refill();
@@ -1224,16 +1395,18 @@ impl BuntState {
     /// (macOS에서도 Dock 크기를 바꿔도 창은 움직이지 않는다)
     fn refill_windows(&mut self) {
         self.window_areas = None;
-        let Some(usable) = self.usable_area() else {
-            return;
-        };
         let windows: Vec<Window> = self.space.elements().cloned().collect();
         for window in &windows {
             let Some(toplevel) = window.toplevel() else {
                 continue;
             };
-            toplevel.with_pending_state(|state| state.bounds = Some(usable.size));
-            if let Some(area) = self.filled_area(toplevel) {
+            let Some(output) = self.window_screen(window) else {
+                continue;
+            };
+            if let Some(usable) = self.window_area_on(&output, Fill::Normal) {
+                toplevel.with_pending_state(|state| state.bounds = Some(usable.size));
+            }
+            if let Some(area) = self.filled_area(&output, toplevel) {
                 toplevel.with_pending_state(|state| state.size = Some(area.size));
                 self.space.map_element(window.clone(), area.loc, false);
             }
@@ -1247,12 +1420,16 @@ impl BuntState {
         self.watch_window_areas();
     }
 
-    /// 최대화·전체 화면 창이 채울 영역. 둘 다 아니면 None
-    fn filled_area(&self, toplevel: &ToplevelSurface) -> Option<Rectangle<i32, Logical>> {
+    /// 최대화·전체 화면 창이 그 화면에서 채울 영역. 둘 다 아니면 None
+    fn filled_area(
+        &self,
+        output: &Output,
+        toplevel: &ToplevelSurface,
+    ) -> Option<Rectangle<i32, Logical>> {
         if Self::has_state(toplevel, xdg_toplevel::State::Fullscreen) {
-            self.window_area(Fill::Fullscreen)
+            self.window_area_on(output, Fill::Fullscreen)
         } else if Self::has_state(toplevel, xdg_toplevel::State::Maximized) {
-            self.window_area(Fill::Maximized)
+            self.window_area_on(output, Fill::Maximized)
         } else {
             None
         }
@@ -1293,7 +1470,10 @@ impl BuntState {
 
         // 사람의 창 뒤에 뜬 새 창(R3)이 처음부터 최대화를 청해도 활성화하거나 사람의 창 위로 올리지 않는다
         let behind = Self::opened_behind(&window);
-        match self.filled_area(surface) {
+        let filled = self
+            .window_screen(&window)
+            .and_then(|output| self.filled_area(&output, surface));
+        match filled {
             Some(area) => {
                 surface.with_pending_state(|pending| pending.size = Some(area.size));
                 self.space.map_element(window.clone(), area.loc, !behind);
@@ -1401,10 +1581,50 @@ fn fit_into(
     Rectangle::new((x, y).into(), size)
 }
 
+impl ClientState {
+    /// 기록에 남길 역할. 컴포지터가 띄운 특권 클라이언트만 이름이 있다
+    fn role(&self) -> Option<&'static str> {
+        if self.privileged {
+            Some("shell")
+        } else if self.lock_screen {
+            Some("lock screen")
+        } else if self.input_method {
+            Some("input method")
+        } else {
+            None
+        }
+    }
+}
+
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+
+    /// 바뀐 곳(2026-12-09): 연결이 끊긴 까닭을 남긴다. 전에는 버려서, 덮개를 닫을 때 셸이 끊긴 까닭(프로토콜
+    /// 오류인지, 보내지 못한 이벤트가 CLIENT_BUFFER_MAX를 넘었는지)을 기록에서 가릴 수 없었다. 앱이 스스로 끝내는
+    /// 것도 ConnectionClosed라, 그것은 특권 클라이언트만 남긴다
+    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        let pid = self.spawned_pid.load(Ordering::Relaxed);
+        match (reason, self.role()) {
+            (DisconnectReason::ProtocolError(err), role) => {
+                let who = role.unwrap_or("a client");
+                tracing::warn!("{who} (pid {pid}) was disconnected: {err}");
+            }
+            (DisconnectReason::ConnectionClosed, Some(role)) => {
+                tracing::info!("the {role}'s connection closed (pid {pid})");
+            }
+            (DisconnectReason::ConnectionClosed, None) => {}
+        }
+    }
 }
+
+/// 한 클라이언트에 보내지 못하고 쌓아 둘 수 있는 이벤트의 상한(바이트). wayland-backend의 기본값은 4 KiB라,
+/// 클라이언트가 잠깐 읽지 못하는 사이 소켓 버퍼까지 차면 그 클라이언트를 끊는다. 화면이 빠지고 붙을 때는 출력,
+/// 레이어 배치, 창 목록 이벤트가 한꺼번에 나간다.
+///
+/// 바뀐 곳(2026-12-09): 덮개를 닫아 클램쉘로 바뀌는 순간 셸이 "Error 104"(연결 재설정)로 끊겨 화면이 비었다
+/// (TB375FC). 프로토콜 오류였다면 셸은 오류 이벤트를 받아 71(EPROTO)로 끝난다. KWin처럼 1 MiB로 올린다
+/// (KDE 버그 458469, KWin MR 5984). 버퍼는 쓸 때만 두 배씩 늘어난다
+pub const CLIENT_BUFFER_MAX: usize = 1 << 20;
 
 impl CompositorHandler for BuntState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -1806,8 +2026,14 @@ impl WlrLayerShellHandler for BuntState {
         else {
             return;
         };
+        let layer = LayerSurface::new(surface, namespace);
+        if wl_output.is_none() {
+            layer
+                .user_data()
+                .insert_if_missing_threadsafe(|| FollowsPrimary);
+        }
         let mut map = layer_map_for_output(&output);
-        if let Err(err) = map.map_layer(&LayerSurface::new(surface, namespace)) {
+        if let Err(err) = map.map_layer(&layer) {
             tracing::warn!("failed to map layer surface: {err}");
         }
     }
@@ -2111,7 +2337,9 @@ impl BuntState {
             }
             // 다 숨은 막대는 그리지 않는다
             if let Some(geo) = map.layer_geometry(layer)
-                && self.layer_offset(layer, geo, output_h, now).is_none()
+                && self
+                    .layer_offset(output, layer, geo, output_h, now)
+                    .is_none()
             {
                 continue;
             }
@@ -2231,12 +2459,16 @@ impl BuntState {
     /// 최대화·전체 화면 창은 새 영역을 채운다. 나머지 창은 macOS처럼 화면 안으로 옮기고, 그래도
     /// 넘치면 영역에 맞게 줄인다. 최대화를 풀 때 돌아갈 자리도 새 영역에 맞춘다
     pub fn refit_windows(&mut self) {
-        let Some(usable) = self.usable_area() else {
-            return;
-        };
         let windows: Vec<Window> = self.space.elements().cloned().collect();
         for window in &windows {
             let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            // 창은 지금 있는 화면에 맞춘다. 빠진 화면에 있던 창은 주 디스플레이로 온다
+            let Some(output) = self.window_screen(window) else {
+                continue;
+            };
+            let Some(usable) = self.window_area_on(&output, Fill::Normal) else {
                 continue;
             };
             toplevel.with_pending_state(|state| state.bounds = Some(usable.size));
@@ -2246,7 +2478,7 @@ impl BuntState {
                     *geo = fit_into(*geo, usable);
                 }
             }
-            match self.filled_area(toplevel) {
+            match self.filled_area(&output, toplevel) {
                 Some(area) => {
                     toplevel.with_pending_state(|state| state.size = Some(area.size));
                     self.space.map_element(window.clone(), area.loc, false);
@@ -2285,6 +2517,11 @@ impl BuntState {
                 refresh,
             } => self.set_output_mode(&name, width, height, refresh),
             Request::OutputScale { name, scale } => self.set_output_scale(&name, scale),
+            Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
+            Request::OutputRotation { name, degrees } => self.set_output_rotation(&name, degrees),
+            Request::PrimaryOutput { name } => self.set_primary_output(&name),
+            Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
+            Request::Clamshell(enabled) => self.set_clamshell(enabled),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),
@@ -2488,6 +2725,20 @@ fn has_buffer(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
 
+/// 옮겨 가는 Dock: 옮겨 갈 화면과 앞 화면에서 내려가기 시작한 때
+struct DockMove {
+    to: String,
+    since: Instant,
+}
+
+/// 출력을 고르지 않고 만든 레이어 표면(메뉴 막대, Dock)의 표시. 주 디스플레이를 따라 옮겨 간다 (udev.rs의
+/// arrange_outputs)
+pub struct FollowsPrimary;
+
+pub fn follows_primary(layer: &LayerSurface) -> bool {
+    layer.user_data().get::<FollowsPrimary>().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2520,5 +2771,74 @@ mod tests {
             fit_into(rect(300, 40, 900, 640), area),
             rect(124, 28, 900, 508)
         );
+    }
+
+    /// 클라이언트가 읽지 않는 사이 이벤트를 몰아 보낸 뒤 다 읽게 한다. 서버가 끊었으면 true.
+    /// 서버 쪽 보내기 버퍼를 줄여(커널이 두 배로 잡아 약 8 KiB) 시스템 기본값(약 200 KiB)에 기대지 않는다.
+    /// 전역 목록 청하기 한 번에 전역 수만큼의 이벤트가 나가므로, 200번이면 수십 KiB다
+    fn burst_disconnects(max_buffer_size: usize) -> bool {
+        use crate::testing::{Server, ServerOptions};
+        use wayland_client::backend::WaylandError;
+
+        let mut server = Server::new(
+            None,
+            ServerOptions {
+                dmabuf_formats: None,
+                blur: false,
+            },
+        );
+        server
+            .display
+            .handle()
+            .set_default_max_buffer_size(max_buffer_size);
+        let mut client = server.connect_with(|socket| {
+            let size: libc::c_int = 4096;
+            // SAFETY: 살아 있는 소켓에 크기가 맞는 c_int 하나를 넘긴다
+            let ret = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&raw const size).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(ret, 0, "SO_SNDBUF");
+        });
+        for _ in 0..200 {
+            client.conn.display().get_registry(&client.qh, ());
+        }
+        client.conn.flush().expect("client flush");
+        // 클라이언트가 읽지 않는 동안 서버가 요청을 처리하고 보낸다
+        server
+            .display
+            .dispatch_clients(&mut server.state)
+            .expect("server dispatch");
+        let _ = server.display.flush_clients();
+        // 이제 클라이언트가 읽는다. 서버는 쌓아 둔 것을 이어 보낸다
+        let mut idle = 0;
+        while idle < 3 {
+            let _ = client.queue.dispatch_pending(&mut client.data);
+            let _ = server.display.flush_clients();
+            let Some(guard) = client.conn.prepare_read() else {
+                continue;
+            };
+            match guard.read() {
+                Ok(_) => idle = 0,
+                Err(WaylandError::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    idle += 1
+                }
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_client_that_reads_late_is_kept_through_a_burst_of_events() {
+        // wayland-backend의 기본 상한(4 KiB)이면 끊는다: 덮개를 닫을 때 셸이 끊긴 것과 같은 꼴
+        assert!(burst_disconnects(4096));
+        // 컴포지터의 상한이면 쌓아 두었다가 다 보낸다
+        assert!(!burst_disconnects(CLIENT_BUFFER_MAX));
     }
 }

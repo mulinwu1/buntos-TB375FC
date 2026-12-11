@@ -7,6 +7,7 @@ TB375FC(Lenovo Xiaoxin Pad Pro 12.7 2025, MediaTek MT6897)용 mainline 커널 �
   - 장치 트리(`dts/`)
   - 패치 대기열(`patches/`)
   - 보드 설정 조각(`config/`)
+- **트리 밖 드라이버:** DisplayLink 화면의 커널 모듈 EVDI(GPL-2.0)는 업스트림에 없다. `prepare`가 커밋을 고정해 받아(sha256 확인) `evdi/`의 고침을 얹고 `drivers/gpu/drm/evdi`에 넣어, 트리 안 드라이버처럼 빌드한다(`DRM_EVDI=m`). 개발 커널과 이미지용 커널 꾸러미에 같은 판·서명·압축의 모듈로 따라간다. 바뀐 곳(2026-12-09): 이미지에서 빼는 것은 독점 DisplayLinkManager뿐이고, 그것은 기기에 따로 설치한다. 원천과 라이선스는 [third_party/README.md](../../third_party/README.md)의 EVDI 절
 
 | 곳 | 내용 |
 |---|---|
@@ -15,6 +16,8 @@ TB375FC(Lenovo Xiaoxin Pad Pro 12.7 2025, MediaTek MT6897)용 mainline 커널 �
 | `config/tb375fc.config` | 보드 설정 조각. 단계(2a~2e, 3)별로 묶었다. 7.2.12에 있는 기호만 쓴다 |
 | `patches/series` | 패치 대기열과 다음 차례. 0001 장치 트리 빌드 목록, 0002·0003 SPMI 업스트림 고침 백포트, 0004~0006 MT6897 핀 컨트롤러(바인딩, pinmux 매크로, 드라이버), 0007·0008 SPMI 고침(업스트림에 없음), 0009~0013 MT6897 클럭(바인딩, HW voter syscon, FENC 없는 HW voter 먹스, PLL HW voter, 드라이버), 0014~0016 MFD `mtk-spmi-pmic`(업스트림 v12 백포트와 고침), 0017·0018 MT6363 키, 0019~0022 MT6897 UFS(PHY·호스트 바인딩과 드라이버), 0023~0026 MT6368(regulator 바인딩·드라이버, MFD 데이터), 0027~0031 터치·펜(핀 drive-strength, pinmux 헤더 고침, SPI 바인딩의 MT6897, NT36532 터치 바인딩·드라이버), 0032~0036 포고 키보드(v6 백포트와 리뷰 지적, 레노버 꼴, UART 바인딩의 MT6897과 패드 모드, 8250_mtk 고침), 0037~0041 MT6363 regulator 고침(8비트 값 regmap, VEMC 전압, OC 처리, VSRAM 레지스터. 업스트림에 낼 것), 0042~0049 USB 호스트의 VBUS(I2C 바인딩의 MT6897, I2C 클럭 게이트, MT6375 MFD와 OTG 부스트, 차지 펌프 입력 FET 스위치. 모두 꺼 둔 노드), 0050~0054 MT6897 전원 도메인(바인딩 둘, probe 실패 때 기본 꺼짐 도메인을 끄지 않는 고침(업스트림에 올라옴), 한 제어기에 직접 제어와 HW voter, 표), 0055~0069 connsys Wi-Fi(자체 작성. 벤더 코드를 옮기지 않았고 레지스터 값과 순서만 OnePlusOSS GPL 트리와 맞댔다. 0061~0065는 기기에서 본 펌웨어에 맞춘 레거시 명령 길이고, 명령의 꼴과 값을 같은 트리와 맞댔다. 0066·0067은 칩 리셋이다. 0254·0255는 0069 뒤에 붙는 수신 멈춤 감시다. 0255는 연결이 끊긴 채 시작한 멈춤을 스캔으로 본다), 0070~0079 GPU 전원·열·게이지(GPUEB 메일박스·mtk-mfg MT6897, panthor 바인딩, devinfo NVMEM, LVTS MT6897, mm8013 고침), 0080~0084 NT36532 패널(업스트림 드라이버와 바인딩 백포트, DSI 플래그, 이 기기의 패널 셋. 화면 파이프라인 전에는 붙을 호스트가 없다), 0085·0086 connsys Bluetooth(자체 작성, 같은 방식으로 맞댔다), 0090~0097 MT6375 충전과 TCPC(자체 작성. 값은 순정 트리에서만 왔고 기기 시험 전에는 넘겨받지 않는다), 0098·0099 USB 커넥터 과열 보호, 0150 MT6363 AUXADC의 VIN 고침, 0151 VBUS가 돌아왔을 때 포트를 다시 보기, 0100~0104 MT6897 화면·MDP·코덱 클럭 게이트(바인딩과 번호, 상태를 읽지 않고 벤더 순서로 투표하는 게이트 ops와 HW voter 한도, 표 셋), 0110~0113 MT6685 RTC(업스트림 v1 바인딩 백포트, MFD는 자식만 띄움, 드라이버 새로 씀. 시간 읽기와 쓰기만. 노드는 꺼 둠), 0114 SPMI 고침(처리기 없는 SID의 RCS를 지운다. 업스트림에 없음), 0120~0139 화면 파이프라인(MT6897 데이터, dual-DSI, DSC. DSC v9의 넷과 DSI 고침 둘을 백포트했다. 노드는 꺼 둠), 0140 LK의 framebuffer 노드와 no-map, 0141~0143 USB 장치 모드(`mediatek,force-vbus`, XS-PHY 강제 비트 백포트), 0144 UFS 3.1 장치에 HS-G5 속성을 쓰지 않는다, 0152 게이지 `mm8013`의 전류 부호, 0153 화면 전원 도메인을 끄지 않는 임시 고침, 0170~0177 PD 충전과 직충전(하드 리셋에서 돌아오기, 가짜 만충, 3 A, 9 V, 직충전은 기본 꺼짐), 0178~0181 만충을 100%와 `Full`로 보이기, 0182·0183 터치를 패널이 켜진 동안만 돌리기, 0088 Wi-Fi가 connsys를 쥔 동안 BGF 전원을 내리지 않기, 0184~0190 전원 키와 잠자기(감시 타이머, 뗄 때 알리는 전원 키, 10초 강제 종료, `univpll`과 화면 도메인 끄지 않기, 가상 터미널 전환 빼기, MCU를 펌웨어에 넘기지 않기). |
 | `dts/mediatek/` | `mt6897.dtsi`, `mt6897-lenovo-tb375fc.dts`, `mt6897-lenovo-tb373fu.dts`. 값의 출처와 할 일은 `dts/README.md` |
+| `package.sh`, `package/` | 커널 꾸러미(아래 "커널 꾸러미", 2026-12-11). `package/`에 꾸러미 스크립트(postinst·prerm·postrm)와 시험(`test.sh`) |
+| `evdi/` | EVDI를 넣는 것. `Kbuild`(트리 안 빌드), `linux-drm-build-evdi.patch`(DRM의 Kconfig·Makefile에 더함), `evdi-*.patch`(EVDI에 얹는 고침: ARM의 캐시 매핑). 받는 커밋과 sha256은 `build.sh`의 `evdi_commit`·`evdi_sha256` |
 
 ## 빌드
 
@@ -30,14 +33,15 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/build.sh a
 
 | 단계 | 하는 일 |
 |---|---|
-| `prepare` | 원본을 받아 작업 트리(`~/buntos-build/tb375fc/linux-7.2.12-tb375fc`)를 만들고 패치·장치 트리를 얹는다. 작업 트리는 git으로 원본을 기억해 두었다가 매번 되돌린 뒤 얹는다 |
+| `prepare` | 원본을 받아 작업 트리(`~/buntos-build/tb375fc/linux-7.2.12-tb375fc`)를 만들고 패치·장치 트리를 얹는다. 작업 트리는 git으로 원본을 기억해 두었다가 매번 되돌린 뒤 얹는다. EVDI도 받아(`src/evdi-<커밋>.tar.gz`) 고침을 얹은 사본(`src/evdi-<커밋>-tb375fc`)을 `drivers/gpu/drm/evdi`에 시각을 지켜 넣는다 |
 | `config` | arm64 defconfig에 조각을 합치고, 조각의 값이 그대로 들어가지 않은 기호를 알린다 |
 | `dtbs` | 장치 트리만 빌드한다 |
-| `kernel` | Image, 장치 트리, 모듈을 빌드하고 모듈을 `~/buntos-build/tb375fc/modules`에 설치한다 |
+| `kernel` | 빌드 번호를 하나 올리고 Image, 장치 트리, 모듈을 빌드해 모듈을 `~/buntos-build/tb375fc/modules`에 설치한다. 판은 `7.2.12-tb375fc-<번호>`, `uname -v`는 `#<번호>`다 |
 | `image-config` | 이미지용 작업 트리(`~/buntos-build/tb375fc/linux-7.2.12-image`)를 `prepare`처럼 만들고, Debian forky 설정에 조각을 합친다(`out-image/.config`). 디버그 섹션은 zstd로 줄인다. 조각의 값이 하나라도 빠지면 멈춘다 |
 | `image` | `image-config` 뒤 컴파일하고 커널 .deb를 만든다. `deb/`에 linux-image·linux-headers, `deb/extra/`에 -dbg·linux-libc-dev. 끝나면 `out-image/`를 지운다 |
 
 - 개발 빌드는 arm64 defconfig에 조각을 얹는다. 빠르고 플랫폼 드라이버가 넉넉하다.
+- 개발 커널은 빌드마다 판 이름이 다르다(2026-12-09부터). 번호는 `~/buntos-build/tb375fc/kernel-build`에 있고 `kernel`만 올린다(`buildno.sh`). 처음에는 지금까지 커널이 센 링크 횟수(`out/.version`) 다음 수에서 시작해 `#372` 같은 옛 번호와 겹치지 않는다. 모듈 폴더가 빌드마다 따로 생기므로, 기기에는 새 폴더를 `/usr/lib/modules/`에 더하기만 하고 옛 폴더는 남겨 둔다. 그러면 부트 이미지만 되돌려도 옛 커널이 자기 모듈을 찾는다. 이미지용 커널(`image`)은 꾸러미 이름이 판을 따르므로 아직 `7.2.12-tb375fc` 그대로다.
 - 이미지용 커널은 Debian forky 커널 설정에 같은 조각을 얹어 `build.sh image`로 빌드한다. 자기 작업 트리와 출력(`linux-7.2.12-image`, `out-image/`)을 써서 공용 작업 트리의 잠금을 잡지 않는다. 빌드 VM에서 컴파일 약 54분, 꾸러미 약 9분이고, 빌드 디스크는 작업 트리 2.4GB와 출력 17GB가 정점이다(맥 여유가 약 28GB일 때 시작한다). 꾸러미는 `linux-image-7.2.12-tb375fc`(판 `7.2.12-<n>+g<커밋>`)이고, 커널은 압축하지 않은 Image를 `/boot/vmlinuz-<판>`으로 싣는다. 디버그 정보는 Debian 그대로이고 디버그 섹션만 zstd로 줄인다(`DEBUG_INFO_COMPRESS=none`이면 줄이지 않는다). `debian-config.sh`는 설정만 만들어 본다(`out-debian/.config`). 기본은 패치 없는 원본 트리라 대기열의 기호는 따로 알리고, `KERNEL_TREE`·`KERNEL_OUT`·`STRICT=1`로 바꿀 수 있다.
 
 ```bash
@@ -49,6 +53,30 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/debian-con
 - `arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb`
 
 부트 이미지(boot·vendor_boot·init_boot·dtbo)는 `bsp/lenovo-tb375fc/boot/`가 이것으로 만든다.
+
+## 커널 꾸러미
+
+2026-12-11부터 시험 커널 한 빌드를 꾸러미 하나로 묶는다(설치기·복구 설계안 7.2a절). `package.sh`가 `buntos-tb375fc-kernel-<번호>_7.2.12-<번호>_arm64.deb`를 만든다. 들어가는 것은 아래와 같다.
+
+- `kernel`이 설치한 모듈(`/usr/lib/modules/<판>`). `depmod` 색인과 `build` 고리는 뺀다.
+- `test-kernel/build-test.sh`의 두 프로필 부트 이미지와 판 정보(`/usr/lib/buntos/boot/<판>/boot-{dev,release}.{img,info}`).
+- 꾸러미 스크립트(`package/postinst`, `prerm`, `postrm`).
+
+깔면 postinst가 `depmod` 뒤 기기의 `buntos-bootimg kernel-installed`를 부른다. 그 판이 `boot_b`의 것보다 새것이면 이 기기 프로필의 이미지를 굽고, 굽기 전 커널은 복구 메뉴의 이전 커널로 남긴다. 기기 프로필은 `/etc/buntos/boot-profile`이 있으면 그것이고, 없으면 켜진 커널의 것이다. 이미지 빌드나 다른 루트(`DPKG_ROOT`)에서는 굽지 않는다. 켜져 있는 커널, `boot_b`의 커널, 이전 커널의 꾸러미는 prerm이 지우지 못하게 막는다.
+
+바뀐 곳(2026-12-11): apt 보호(`apt-guard`)는 꾸러미의 모듈 폴더를 지켜 보는 파일에서 빼고(`GUARD_MANAGED`), 스냅숏으로 되돌릴 때(`apt-guard rollback`, 복구 메뉴의 "이전 시스템으로 켜기")는 그 스냅숏에 모듈이 없는 커널이면 `boot_b`를 이전 커널로 바꾼다. 처음 판은 꾸러미를 깔고 지울 때마다 우리 파일이 바뀌었다고 알렸고, 꾸러미를 깔기 전의 스냅숏으로 돌리면 모듈 없는 커널로 켜졌다. 자세한 것은 [BSP README](../../bsp/lenovo-tb375fc/README.md)의 apt 절과 `buntos-bootimg` 절이다.
+
+같은 빌드로 두 프로필을 만든 뒤 묶는다. 두 이미지의 판이 다르거나, 해시·크기·머리가 `boot.info`와 맞지 않거나, 모듈이 없으면 멈춘다. 같은 입력이면 바이트까지 같은 .deb가 나온다. 이미 낸 이름의 다른 꾸러미는 만들지 않는다.
+
+```bash
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/build.sh kernel && bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules ~/buntos-build/tb375fc/modules && kernel/tb375fc/test-kernel/build-test.sh && BUNTOS_BOOT_PROFILE=release kernel/tb375fc/test-kernel/build-test.sh && kernel/tb375fc/package.sh'
+```
+
+결과는 `~/buntos-build/tb375fc/kernel-deb/`에 생긴다. 기기에서는 `apt install ./<파일>`로 깐다. 시험은 커널 빌드도 기기도 없이 돈다. 꾸러미 내용, `dpkg --root`로 깔고 지우기, 꾸러미 스크립트와 진짜 `buntos-bootimg`를 잇는 길을 본다.
+
+```bash
+kernel/tb375fc/package/test.sh
+```
 
 ## 단계와 커널
 

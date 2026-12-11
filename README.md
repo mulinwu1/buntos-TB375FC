@@ -72,21 +72,26 @@ These were tested on the device.
 | Wireless | Wi-Fi works on 2.4 and 5 GHz (station mode, WPA2 and WPA3) through a new mt76 variant for the MT6897 connectivity subsystem. An outside contributor's patch speeds up downloads on networks with management frame protection (WPA3): from about 30 to 360 Mbit/s on their tablet. Bluetooth works with AirPods and a BLE keyboard. |
 | Audio | The four speakers and the built-in microphone work through PipeWire. |
 | Video | Hardware video decoding runs on the stock video firmware: a stateful V4L2 decoder for H.264, HEVC, VP9 and AV1 up to 4K, and a VA-API driver that lets Firefox play VP9 in hardware. 1440p60 plays through; 4K60 drops a few frames. |
-| Camera | The front camera (SmartSens SC820CS) streams 1632×1224 at 30 fps through new sensor, seninf and camsv drivers and libcamera with its software ISP. Face unlock uses it on the lock screen. You add your face in System Settings › Users & Groups, and the first unlock after a restart still needs the password. |
+| Camera | The front camera (SmartSens SC820CS) streams 1632×1224 at 30 fps through new sensor, seninf and camsv drivers and libcamera with its software ISP. Face unlock uses it on the lock screen. You add your face in System Settings › Users & Groups, and the first unlock after a restart still needs the password. `sudo` and administrator prompts also accept your face and fall back to the password when it does not match. |
+| USB-C | The port is dual-role: it takes power and acts as a USB device with a computer or charger, and gives 5 V and acts as a USB host for a device that needs power. USB 3 (5 Gbit/s) works with the plug either way round. This unit has no PS5170 redriver; the SoC's USB/DP selector routes the lanes. DisplayPort Alt Mode drives an external monitor (checked at 1920×1080 60 Hz on four lanes), and System Settings › Displays arranges the screens and picks the main display. The external monitor has its own menu bar, and the Dock moves to whichever screen the pointer reaches the bottom edge of. Under "Use as", one screen can mirror another: it shows the source screen in its own proportions with black bars in the space left over, lock screen included. Clamshell mode works too: with an external monitor and a Bluetooth (or USB-C dock) keyboard or mouse, closing the keyboard cover turns off only the built-in screen and you keep working on the monitor. Otherwise closing the cover locks the screen and turns off the built-in screen (it does not sleep). A powered USB-C dock works too: it charges the tablet, its USB devices work, and its DisplayPort output runs at 2560×1440 60 Hz on two lanes. Displays › Advanced can rotate a monitor that stands upright. A dock's DisplayLink port needs DisplayLink's proprietary DisplayLinkManager, which buntOS does not include because of its licence terms. The kernel module (EVDI) is in the buntOS kernel, so with DisplayLinkManager installed separately, the DisplayLink screen joins the desktop as another display. |
 | Power | USB-C charging, including PPS direct charging at about 40 W, and the battery gauge. The tablet keeps charging while asleep. Other power features that work: suspend-to-idle with wake by the power key or the RTC, a 10-second forced power-off, CPU idle states and thermal throttling. |
 | Desktop | The buntOS compositor, shell, settings and on-screen keyboard run, with Korean input. So do the usual apps (Firefox, Files, Terminal and others). |
 
 ## Not done yet
 
 - **Input and ports:**
-  - Pen input on the desktop: the compositor does not use pen events yet, and the pen reports nothing at 144 Hz. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
-  - USB-C headphones, USB host mode and DisplayPort Alt Mode.
+  - Pen input on the desktop: the compositor does not use pen events yet. At 144 Hz the pen reports nothing, and this is a hardware limit rather than a driver bug: the pen controller needs a minimum time to process each pen scan, and at 144 Hz the panel changes frames faster than that. Other systems on this tablet have the same limit and work around it by running at 120 Hz while the pen is in use: the stock Lenovo software is reported to drop the display to 120 Hz when it detects the pen hovering, and on LineageOS the pen only works with the refresh rate set to 120 Hz. A buntOS fix would follow the same approach. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
+  - USB-C headphones. On an external monitor: the monitor's own touch screen.
+  - Through a USB-C dock, 2560×1440 runs at 60 Hz only. The dock takes two DisplayPort lanes and keeps the other two for USB 3, and the link trains at HBR2 (8.64 Gbit/s of data). 2560×1440 at 120 Hz needs HBR3 on those two lanes, and on the tested dock the second lane does not hold HBR3. 1920×1080 at 120 Hz fits. A four-lane connection (a USB-C to DisplayPort cable, no USB 3 on it) has not been tried. buntOS also does not make its own modes between the ones the monitor lists, such as 2560×1440 at 85 Hz.
+  - A dock plugged in before the tablet starts is not seen until it is unplugged and plugged in again.
+- **Known limits of the USB-C port:**
+  - The USB controller has room for only so many endpoints, and on a full dock the DisplayLink screen, the dock's Ethernet and its audio compete for them. buntOS lets go of the less important ones when the controller runs out (Ethernet without a link, then other Ethernet, then audio, and an empty hub for a few seconds), so the DisplayLink screen, keyboards and mice come first. With the DisplayLink screen on, a dock's Ethernet in its fast mode may not attach.
+  - The dock's USB 2 devices dropped off twice in a day right after the speakers started. The USB 2 disconnect threshold now matches stock, and if the controller then refuses new devices it is restarted by itself. Whether that is enough is still being watched.
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
-  - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub.
+  - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub. You can rotate a display by hand in System Settings › Displays › Advanced.
 - **Face unlock:**
-  - Telling a real face from a photo or a screen. Face unlock has not been tested against them yet, so treat it as a convenience, not as protection.
-  - Face unlock for administrator prompts and `sudo`. They still ask for the password.
+  - Telling a real face from a photo or a screen: a photo of your own face can pass, so treat face unlock as a convenience, not as protection. In the owner's own tests it turned down a different person's face and a partly shown face nearly every time, said there was no face when none was in view, and said the room was too dark when it could not see the face well. No separate spoofing tests are planned.
 - **Power:**
   - Turning the display off when idle.
   - Deeper sleep. Suspend-to-idle uses about 1.2 % of the battery per hour.
@@ -131,7 +136,7 @@ Details are in [kernel/tb375fc/README.md](kernel/tb375fc/README.md) and [bsp/len
 
 ## Installing
 
-There is no installer yet. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
+The installer, [`tools/install/buntos-flash`](tools/install/README.md), can so far only check the device (`check`), switch slots (`switch`) and rewrite `boot_b` (`repair`). Installing itself is still manual. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
 
 1. Back up every partition and keep a way back. Use SP Flash Tool with the authorized DA from the stock firmware package.
 2. Unlock the bootloader. The known route uses a development LK image of unknown origin that was reported on XDA. This project does not distribute it and cannot vouch for it.
@@ -150,9 +155,12 @@ There is no installer yet. The steps the project followed, in order, are in [doc
 
 If you write or package apps for buntOS, see [docs/dev/app-development.md](docs/dev/app-development.md), in Korean. It covers what apps can rely on and what to watch for: Wayland only (there is no XWayland), the app ID and the `.desktop` file, how ⌘ shortcuts reach apps as their Ctrl shortcuts, text-input-v3 for Korean input and the on-screen keyboard, touch and the pen, the clipboard, notifications and portals, accessibility for the AI agent, and the package formats and architectures, with notes for this tablet.
 
-## Upstream
+## Upstream Linux kernel
 
-The patches are written so that they can go upstream. One fix from the queue (the MT6363 VSRAM LDO registers) has been applied to the regulator tree for Linux 7.4. More will be sent after device testing.
+The patches are written so that they can go upstream. More will be sent after device testing.
+
+Merged upstream:
+- `regulator: mt6363: Fix the registers of the VSRAM CPU and APU LDOs` ([8aed8b66751e](https://github.com/torvalds/linux/commit/8aed8b66751e006589b6a9474af757d1ba04a857), 2026-11-01): in mainline for Linux 7.4, and in the 7.3-stable review queue. The enable and low-power bits of the VSRAM CPUB, CPUM, CPUL and APU LDOs pointed at the BUCK1 group, so switching one of these LDOs switched VS1 instead.
 
 ## Contributing
 

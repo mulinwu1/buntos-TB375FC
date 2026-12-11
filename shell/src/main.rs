@@ -101,6 +101,11 @@ fn main() -> glib::ExitCode {
         let config = Config::load();
         let tr = Rc::new(Translations::load(TRANSLATIONS));
         load_style();
+        // 화면이 붙거나 빠지면 떠 있는 메뉴를 닫는다. gtk4-layer-shell이 레이어 창을 다시 띄우기 전에 닫아야 하므로
+        // 레이어 창을 만들기 전에 듣기 시작한다 (popups.rs)
+        if let Some(display) = gtk::gdk::Display::default() {
+            popups::close_on_monitor_changes(&display);
+        }
         // 터치 모드면 창에 touch 클래스를 단다. 창을 만들기 전에 불러 뒤에 뜨는 창도 모두 따르게 한다
         input_mode::follow();
         let toplevels =
@@ -132,6 +137,15 @@ fn main() -> glib::ExitCode {
         // 로고 메뉴의 강제 종료…, 잠자기, 화면 잠금, 로그아웃… 동작. 메뉴 막대보다 먼저 단다
         let session = session::Session::new(app, &tr);
         let menubar = menubar::build(
+            app,
+            &tr,
+            toplevels.as_ref(),
+            &notifications,
+            &services,
+            &input_sources,
+        );
+        // 보조 디스플레이의 메뉴 막대 (화면마다 메뉴 막대가 있다)
+        menubar::follow_secondary_displays(
             app,
             &tr,
             toplevels.as_ref(),
@@ -258,7 +272,7 @@ pub fn shell_settings() -> Option<gio::Settings> {
 
 /// 시스템 설정에서 고른 밝게·어둡게(color-scheme)를 Dock, 알림 카드, 메뉴에 적용한다.
 /// 메뉴바 자체는 macOS처럼 늘 흰 글씨를 쓴다.
-fn follow_color_scheme(windows: Vec<gtk::ApplicationWindow>) {
+pub(crate) fn follow_color_scheme(windows: Vec<gtk::ApplicationWindow>) {
     let Some(settings) = interface_settings() else {
         return;
     };

@@ -27,8 +27,8 @@ packages=(
 	systemd udev systemd-container systemd-repart systemd-ukify systemd-boot-tools systemd-boot-efi
 	debian-archive-keyring ca-certificates dosfstools mtools e2fsprogs btrfs-progs erofs-utils squashfs-tools
 	cpio zstd xz-utils kmod python3 python3-pefile qemu-utils
-	# apt-ftparchive: 로컬 꾸러미 저장소(PackageDirectories)를 만드는 보드는 mkosi가 이것을 쓴다.
-	# x86_64-generic은 PackageDirectories가 없어 지금까지 필요 없었다
+	# 바뀐 곳(2026-12-11, 꾸러미): mkosi가 PackageDirectories의 꾸러미로 지역 저장소를 만들 때 apt-ftparchive를 부른다.
+	# 자체 컴포넌트를 꾸러미로 깔면서(tools/package) x86-64 이미지에도 필요해졌다
 	apt-utils
 )
 # 이미지를 띄울 QEMU와 UEFI 펌웨어는 이 컴퓨터와 같은 아키텍처만 넣는다 (KVM으로 띄운다)

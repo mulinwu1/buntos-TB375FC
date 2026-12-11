@@ -27,8 +27,12 @@ mod handover;
 mod ime;
 mod input;
 mod keyboard_kind;
+mod layout;
 mod libinput_source;
+mod lid;
 mod panels;
+// 시스템 설정의 연결된 마우스: 물리 장치마다 한 줄
+mod pointer_list;
 mod prefs;
 mod render;
 mod screenshot;
@@ -47,6 +51,7 @@ mod session;
 mod session_lock;
 // ⇧⌘5의 고칠 수 있는 선택 영역과 화면 기록, 창 최소화 효과
 mod minimize;
+mod mirror;
 mod recording;
 mod selection;
 // 터치 화면: 손가락마다의 포커스, 손가락의 창 끌기, 가장자리 스와이프
