@@ -999,55 +999,33 @@
 
 &reserved_memory {
 	/*
-	 * The bootloader reserves these, but the kernel boots with its own
-	 * built-in tree and never sees the bootloader's mblock-* nodes, so the
-	 * page allocator hands this memory out. It is not free: the bootloader's
-	 * SMMU page tables and its dump buffers live there, and EL2 (GenieZone)
-	 * has no stage-2 mapping for the parts it carved out. The first touch -
-	 * clear_page() from post_alloc_hook() - then takes a stage-2 abort that
-	 * EL2 injects into EL1 with "DABT (lower EL), address size fault", which
-	 * the kernel reports as an unhandled exception and panics on.
+	 * The top of the low 4 GiB is not usable. The bootloader hands these
+	 * three gaps between its own reserved blocks to Linux as System RAM, the
+	 * kernel maps them and the page allocator uses them, but EL2 (GenieZone)
+	 * has no stage-2 mapping for them. The first touch - clear_page() from
+	 * post_alloc_hook() - then takes a stage-2 abort that EL2 injects into
+	 * EL1 with "DABT (lower EL), address size fault", which the kernel
+	 * reports as an unhandled exception and panics on.
 	 *
-	 * Crash pages seen: 0xf9e00000, 0xfbe80000, 0xfbe81000, 0xfbedf000, all
-	 * inside mblock-20-platform-mtksmmu-protpgd below. 0xbbe80000 in the logs
-	 * is the linear-map offset, not the physical address: the map is at
-	 * 0xffff000000000000 for phys 0x40000000, so
-	 * phys = va - 0xffff000000000000 + 0x40000000.
+	 * Crash pages seen, all inside these gaps: 0xf9e00000, 0xfbe80000,
+	 * 0xfbe81000, 0xfbedf000. 0xbbe80000 in the logs is the linear-map
+	 * offset, not the physical address: the map is at 0xffff000000000000
+	 * for phys 0x40000000, so phys = va - 0xffff000000000000 + 0x40000000.
 	 *
-	 * The first version of this reserved whole gaps between the bootloader's
-	 * blocks (0xf8530000-0xfc12efff, ~55 MiB). Reading the bootloader's tree
-	 * back (.handoff/tb375fc-test-kernel/test.dts) showed 34 of those MiB are
-	 * its own reservations and only the rest was ours to keep, so this
-	 * reserves just what the bootloader holds and gives ~19 MiB back.
-	 *
-	 * Sizes and addresses are from the bootloader's tree:
-	 *   mblock-27-platform-debug-dfdsoc-dump  0xf9400000 +0x300000
-	 *   mblock-7-platform-debug-dfdmcu-dump   0xf9800000 +0x280000
-	 *   mblock-20-platform-mtksmmu-protpgd    0xf9e00000 +0x2200000
-	 * The last one runs to 0xfc000000 and swallows the 0xfbb00000 gap.
+	 * Costs ~57 MiB of 8 GiB.
 	 */
-	lk_mblock_27: reserved@f9400000 {
-		reg = <0 0xf9400000 0 0x300000>;
+	buntos_hole0: reserved@f8530000 {
+		reg = <0 0xf8530000 0 0x32d0000>;
 		no-map;
 	};
 
-	lk_mblock_7: reserved@f9800000 {
-		reg = <0 0xf9800000 0 0x280000>;
+	buntos_hole1: reserved@fbb00000 {
+		reg = <0 0xfbb00000 0 0x100000>;
 		no-map;
 	};
 
-	lk_mblock_20: reserved@f9e00000 {
-		reg = <0 0xf9e00000 0 0x2200000>;
-		no-map;
-	};
-
-	/*
-	 * 0xfc000000-0xfc12efff sits between the SMMU tables and mblock-44-slbc
-	 * and the bootloader does not reserve it, but nothing proved it usable
-	 * either, so keep the 1.2 MiB.
-	 */
-	lk_gap_tail: reserved@fc000000 {
-		reg = <0 0xfc000000 0 0x12f000>;
+	buntos_hole2: reserved@fbe80000 {
+		reg = <0 0xfbe80000 0 0x2af000>;
 		no-map;
 	};
 
